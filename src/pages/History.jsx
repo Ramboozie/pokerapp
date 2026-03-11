@@ -1,0 +1,115 @@
+import { ChevronRight, Trash2 } from 'lucide-react'
+import { usePoker } from '../store/PokerContext.jsx'
+
+function formatDate(iso) {
+  return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+function formatDuration(startedAt, endedAt) {
+  const ms = new Date(endedAt || Date.now()).getTime() - new Date(startedAt).getTime()
+  const h = Math.floor(ms / 3600000)
+  const m = Math.floor((ms % 3600000) / 60000)
+  return h > 0 ? `${h}h ${m}m` : `${m}m`
+}
+
+export default function History({ navigate }) {
+  const { sessions, getSessionHands, getSessionTells, sessionPnL, deleteSession, activeSessionId } = usePoker()
+
+  const sorted = [...sessions].sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))
+
+  return (
+    <div className="px-4 pt-8 pb-4">
+      <h1 className="text-xl font-bold text-white mb-5">Session History</h1>
+
+      {sorted.length === 0 && (
+        <div className="text-center py-16 text-gray-600">
+          <div className="text-4xl mb-3">♠</div>
+          <p className="text-sm">No sessions yet</p>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {sorted.map(s => {
+          const hands = getSessionHands(s.id)
+          const tells = getSessionTells(s.id)
+          const pnl = sessionPnL(s.id)
+          const isActive = s.id === activeSessionId
+          const accurateTells = tells.filter(t => t.outcome === 'accurate').length
+          const resolvedTells = tells.filter(t => t.outcome !== 'pending').length
+
+          return (
+            <div
+              key={s.id}
+              className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden"
+            >
+              <button
+                onClick={() => navigate('session-detail', { sessionId: s.id })}
+                className="w-full p-4 flex items-start justify-between active:bg-gray-800 transition-colors text-left"
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-1">
+                    {isActive && (
+                      <span className="text-[10px] font-semibold bg-emerald-600/20 text-emerald-400 border border-emerald-600/30 px-1.5 py-0.5 rounded">
+                        LIVE
+                      </span>
+                    )}
+                    <span className="font-semibold text-white">{s.stakes} {s.gameType}</span>
+                    {s.venue && <span className="text-gray-500 text-sm truncate">· {s.venue}</span>}
+                  </div>
+                  <div className="text-gray-500 text-xs">
+                    {formatDate(s.startedAt)}
+                    {s.endedAt && ` · ${formatDuration(s.startedAt, s.endedAt)}`}
+                  </div>
+                  <div className="flex items-center gap-3 mt-2">
+                    <Stat label="Hands" value={hands.length} />
+                    <Stat label="Tells" value={tells.length} />
+                    {resolvedTells > 0 && (
+                      <Stat
+                        label="Accuracy"
+                        value={`${Math.round((accurateTells / resolvedTells) * 100)}%`}
+                        color={accurateTells / resolvedTells >= 0.6 ? 'text-emerald-400' : 'text-yellow-400'}
+                      />
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 ml-3">
+                  {pnl !== 0 && (
+                    <span className={`font-bold text-base ${pnl > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {pnl > 0 ? '+' : ''}{pnl}
+                    </span>
+                  )}
+                  <ChevronRight size={16} className="text-gray-600" />
+                </div>
+              </button>
+
+              {!isActive && (
+                <div className="border-t border-gray-800 px-4 py-2 flex justify-end">
+                  <button
+                    onClick={() => {
+                      if (confirm('Delete this session and all its data?')) {
+                        deleteSession(s.id)
+                      }
+                    }}
+                    className="flex items-center gap-1.5 text-red-500/70 text-xs py-1 active:text-red-400"
+                  >
+                    <Trash2 size={13} />
+                    Delete
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function Stat({ label, value, color = 'text-gray-300' }) {
+  return (
+    <div className="text-xs">
+      <span className={`font-semibold ${color}`}>{value}</span>
+      <span className="text-gray-600 ml-0.5">{label}</span>
+    </div>
+  )
+}
