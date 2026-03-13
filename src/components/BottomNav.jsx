@@ -1,10 +1,9 @@
-import { Home, CreditCard, Eye, Clock } from 'lucide-react'
+import { Home, CreditCard, Clock } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
 
 const TABS = [
   { id: 'dashboard', label: 'Home',    Icon: Home       },
-  { id: 'hand',      label: 'Hand',    Icon: CreditCard },
-  { id: 'tell',      label: 'Tell',    Icon: Eye        },
+  { id: 'hand',      label: 'Log Hand', Icon: CreditCard },
   { id: 'history',   label: 'History', Icon: Clock      },
 ]
 
@@ -12,7 +11,7 @@ export default function BottomNav({ page, navigate }) {
   const { activeSession } = usePoker()
 
   const handleTab = (id) => {
-    if ((id === 'hand' || id === 'tell') && !activeSession) {
+    if (id === 'hand' && !activeSession) {
       navigate('dashboard')
       return
     }
@@ -24,7 +23,7 @@ export default function BottomNav({ page, navigate }) {
          style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
       {TABS.map(({ id, label, Icon }) => {
         const isActive = page === id
-        const isDisabled = (id === 'hand' || id === 'tell') && !activeSession
+        const isDisabled = id === 'hand' && !activeSession
         return (
           <button
             key={id}

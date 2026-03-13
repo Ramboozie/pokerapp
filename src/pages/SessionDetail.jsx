@@ -2,6 +2,10 @@ import { useState } from 'react'
 import { ChevronLeft, Download, Trash2 } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { POSITION_COLORS, RESULT_STYLES, TELL_CATEGORY_COLOR, OUTCOME_STYLES } from '../constants/gameConstants.js'
+import { compoundLabel, formatStreetSeq } from '../utils/pokerUtils.js'
+
+const STREET_LABELS = { preflop: 'Pre', flop: 'Flop', turn: 'Turn', river: 'River' }
+const STREET_KEYS   = ['preflop', 'flop', 'turn', 'river']
 
 function formatDate(iso) {
   return new Date(iso).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
@@ -17,7 +21,7 @@ function formatDuration(startedAt, endedAt) {
 }
 
 export default function SessionDetail({ navigate, params = {} }) {
-  const { sessions, getSessionHands, getSessionTells, sessionPnL, updateTell, deleteHand, deleteTell } = usePoker()
+  const { sessions, getSessionHands, getSessionTells, sessionPnL, updateHand, updateTell, deleteHand, deleteTell } = usePoker()
   const [tab, setTab] = useState(params.tab || 'overview')
 
   const session = sessions.find(s => s.id === params.sessionId)
@@ -33,27 +37,43 @@ export default function SessionDetail({ navigate, params = {} }) {
   const hands = getSessionHands(session.id)
   const tells = getSessionTells(session.id)
   const pnl = sessionPnL(session.id)
-  const accurateTells = tells.filter(t => t.outcome === 'accurate').length
-  const resolvedTells = tells.filter(t => t.outcome !== 'pending').length
+  const handsWithRead = hands.filter(h => h.liveRead)
+  const accurateTells = handsWithRead.filter(h => h.liveRead.outcome === 'accurate').length
+  const resolvedTells = handsWithRead.filter(h => h.liveRead.outcome !== 'pending').length
   const accuracy = resolvedTells > 0 ? Math.round((accurateTells / resolvedTells) * 100) : null
 
   const exportCSV = () => {
+    const fmtCard    = c => c ? `${c.rank}${c.suit}` : ''
+    const fmtCards   = arr => (arr || []).map(fmtCard).join(' ')
+    const normResult = r => r === 'bluff-success' ? 'won' : r === 'bluff-fail' ? 'lost' : r
+
     const rows = [
-      ['TYPE', 'TIME', 'POSITION', 'HERO_STACK', 'EFF_STACK', 'PLAYERS', 'POT', 'ACTION', 'RESULT', 'AMOUNT', 'NOTES',
-       'PLAYER', 'CATEGORY', 'DESCRIPTION', 'CONFIDENCE', 'OUTCOME', 'TELL_NOTES'],
+      ['TIME', 'POSITION', 'EFF_STACK', 'PLAYERS', 'POT',
+       'HERO_CARDS', 'VILLAIN_CARDS', 'FLOP_BOARD', 'TURN_BOARD', 'RIVER_BOARD',
+       'PREFLOP', 'FLOP', 'TURN', 'RIVER',
+       'RESULT', 'RESULT_NORMALIZED', 'AMOUNT', 'NOTES',
+       'TELL_CATEGORY', 'TELL_FINDING', 'TELL_CONFIDENCE', 'TELL_OUTCOME'],
     ]
-    hands.forEach(h => rows.push([
-      'HAND', formatTime(h.timestamp), h.position, h.heroStack, h.effStack, h.numPlayers,
-      h.potSize, `"${(h.action||'').replace(/"/g,'""')}"`, h.result, h.amount,
-      `"${(h.notes||'').replace(/"/g,'""')}"`, '', '', '', '', '', '',
-    ]))
-    tells.forEach(t => rows.push([
-      'TELL', formatTime(t.timestamp), '', '', '', '', '', '', '', '', '',
-      t.playerLabel, t.tellCategory,
-      `"${(t.tellDescription||'').replace(/"/g,'""')}"`,
-      t.confidence, t.outcome,
-      `"${(t.notes||'').replace(/"/g,'""')}"`,
-    ]))
+    hands.forEach(h => {
+      const sa = h.streetActions || {}
+      const lr = h.liveRead || {}
+      const bc = h.boardCards  || {}
+      rows.push([
+        formatTime(h.timestamp), h.position, h.effStack, h.numPlayers, h.potSize,
+        fmtCards(h.heroCards), fmtCards(h.villainCards),
+        fmtCards(bc.flop), fmtCard(bc.turn?.[0]), fmtCard(bc.river?.[0]),
+        `"${formatStreetSeq(sa.preflop||[]).replace(/"/g,'""')}"`,
+        `"${formatStreetSeq(sa.flop||[]).replace(/"/g,'""')}"`,
+        `"${formatStreetSeq(sa.turn||[]).replace(/"/g,'""')}"`,
+        `"${formatStreetSeq(sa.river||[]).replace(/"/g,'""')}"`,
+        h.result, normResult(h.result), h.amount,
+        `"${(h.notes||'').replace(/"/g,'""')}"`,
+        lr.category || '',
+        `"${(lr.finding||'').replace(/"/g,'""')}"`,
+        lr.confidence || '',
+        lr.outcome || '',
+      ])
+    })
     const csv = rows.map(r => r.join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv' })
     const url = URL.createObjectURL(blob)
@@ -102,10 +122,10 @@ export default function SessionDetail({ navigate, params = {} }) {
 
       <div className="px-4 pt-4">
         {tab === 'overview' && (
-          <OverviewTab hands={hands} tells={tells} pnl={pnl} accuracy={accuracy} resolvedTells={resolvedTells} />
+          <OverviewTab hands={hands} handsWithRead={handsWithRead} pnl={pnl} accuracy={accuracy} resolvedTells={resolvedTells} />
         )}
         {tab === 'hands' && (
-          <HandsTab hands={hands} deleteHand={deleteHand} />
+          <HandsTab hands={hands} deleteHand={deleteHand} updateHand={updateHand} />
         )}
         {tab === 'tells' && (
           <TellsTab tells={tells} updateTell={updateTell} deleteTell={deleteTell} />
@@ -115,10 +135,10 @@ export default function SessionDetail({ navigate, params = {} }) {
   )
 }
 
-function OverviewTab({ hands, tells, pnl, accuracy, resolvedTells }) {
-  const wonHands = hands.filter(h => h.result === 'won').length
-  const categoryCounts = tells.reduce((acc, t) => {
-    acc[t.tellCategory] = (acc[t.tellCategory] || 0) + 1
+function OverviewTab({ hands, handsWithRead, pnl, accuracy, resolvedTells }) {
+  const categoryCounts = handsWithRead.reduce((acc, h) => {
+    const cat = h.liveRead.category
+    acc[cat] = (acc[cat] || 0) + 1
     return acc
   }, {})
 
@@ -131,7 +151,7 @@ function OverviewTab({ hands, tells, pnl, accuracy, resolvedTells }) {
           value={pnl === 0 ? '—' : `${pnl > 0 ? '+' : ''}$${Math.abs(pnl)}`}
           valueClass={pnl > 0 ? 'text-emerald-400' : pnl < 0 ? 'text-red-400' : 'text-gray-400'}
         />
-        <BigStat label="Total Tells" value={tells.length} />
+        <BigStat label="Live Reads" value={handsWithRead.length} />
         <BigStat
           label="Tell Accuracy"
           value={accuracy !== null ? `${accuracy}%` : '—'}
@@ -145,9 +165,9 @@ function OverviewTab({ hands, tells, pnl, accuracy, resolvedTells }) {
           <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Tells by Category</h3>
           <div className="space-y-2">
             {Object.entries(categoryCounts).sort((a, b) => b[1] - a[1]).map(([cat, count]) => {
-              const catTells = tells.filter(t => t.tellCategory === cat)
-              const catResolved = catTells.filter(t => t.outcome !== 'pending')
-              const catAccurate = catTells.filter(t => t.outcome === 'accurate').length
+              const catHands = handsWithRead.filter(h => h.liveRead.category === cat)
+              const catResolved = catHands.filter(h => h.liveRead.outcome !== 'pending')
+              const catAccurate = catHands.filter(h => h.liveRead.outcome === 'accurate').length
               const catAcc = catResolved.length > 0 ? Math.round((catAccurate / catResolved.length) * 100) : null
               return (
                 <div key={cat} className="flex items-center gap-3">
@@ -197,7 +217,14 @@ function OverviewTab({ hands, tells, pnl, accuracy, resolvedTells }) {
   )
 }
 
-function HandsTab({ hands, deleteHand }) {
+const OUTCOME_CYCLE = { pending: 'accurate', accurate: 'inaccurate', inaccurate: 'pending' }
+const OUTCOME_BADGE = {
+  pending:     'bg-gray-700 text-gray-400',
+  accurate:   'bg-emerald-700/60 text-emerald-300',
+  inaccurate: 'bg-red-800/60 text-red-300',
+}
+
+function HandsTab({ hands, deleteHand, updateHand }) {
   const sorted = [...hands].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
   if (sorted.length === 0) {
     return <div className="text-center py-12 text-gray-600 text-sm">No hands logged yet</div>
@@ -225,13 +252,63 @@ function HandsTab({ hands, deleteHand }) {
                 </button>
               </div>
             </div>
-            {h.heroStack > 0 && (
-              <div className="text-gray-600 text-xs mt-1">
-                Stack: ${h.heroStack}{h.effStack > 0 ? ` · Eff: $${h.effStack}` : ''}
+            {h.effStack > 0 && (
+              <div className="text-gray-600 text-xs mt-1">Eff: ${h.effStack}</div>
+            )}
+            {h.streetActions && STREET_KEYS.some(s => h.streetActions[s]?.length > 0) && (
+              <div className="mt-1.5 space-y-0.5">
+                {STREET_KEYS.map(s => {
+                  const seq = h.streetActions[s]
+                  if (!seq || seq.length === 0) return null
+                  const vPositions = (h.villainPositions || [])
+                  const getLabel = (actor) => {
+                    if (actor === 'H') return 'Hero'
+                    if (actor === 'V') return 'Villain'
+                    if (actor === h.position) return actor
+                    const vIdx = vPositions.indexOf(actor)
+                    return vIdx >= 0 && vPositions.length > 1 ? `V${vIdx + 1}(${actor})` : actor
+                  }
+                  const getColor = (actor) =>
+                    (actor === 'H' || actor === h.position) ? 'text-blue-400' : 'text-orange-400'
+                  return (
+                    <div key={s} className="text-xs text-gray-400">
+                      <span className="text-gray-600 font-medium">{STREET_LABELS[s]}: </span>
+                      {seq.map((a, i) => (
+                        <span key={i}>
+                          {i > 0 && <span className="text-gray-700"> → </span>}
+                          <span className={getColor(a.actor)}>{getLabel(a.actor)}</span>
+                          {' '}{compoundLabel(seq, i)}{a.size ? ` $${a.size}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )
+                })}
               </div>
             )}
-            {h.action && <p className="text-gray-300 text-sm mt-1.5">{h.action}</p>}
             {h.notes && <p className="text-gray-500 text-xs mt-1 italic">{h.notes}</p>}
+            {h.liveRead && (
+              <div className="mt-2 pt-2 border-t border-gray-800">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border capitalize ${TELL_CATEGORY_COLOR[h.liveRead.category] || 'bg-gray-700 text-gray-400 border-gray-600'}`}>
+                      {h.liveRead.category}
+                    </span>
+                    <span className="text-gray-300 text-xs">{h.liveRead.finding}</span>
+                  </div>
+                  <button
+                    onClick={() => updateHand(h.id, { liveRead: { ...h.liveRead, outcome: OUTCOME_CYCLE[h.liveRead.outcome] || 'pending' } })}
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-lg shrink-0 ${OUTCOME_BADGE[h.liveRead.outcome] || OUTCOME_BADGE.pending}`}
+                  >
+                    {h.liveRead.outcome} ↻
+                  </button>
+                </div>
+                <div className="flex items-center gap-0.5 mt-1">
+                  {Array.from({ length: 5 }, (_, i) => (
+                    <span key={i} className={`text-xs ${i < h.liveRead.confidence ? 'text-yellow-400' : 'text-gray-700'}`}>★</span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )
       })}
@@ -262,7 +339,6 @@ function TellsTab({ tells, updateTell, deleteTell }) {
                 <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border capitalize ${catColor}`}>
                   {t.tellCategory}
                 </span>
-                <span className="text-gray-400 text-xs font-medium">{t.playerLabel || 'Unknown'}</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-gray-600 text-xs">{formatTime(t.timestamp)}</span>

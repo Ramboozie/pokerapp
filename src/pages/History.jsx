@@ -13,7 +13,7 @@ function formatDuration(startedAt, endedAt) {
 }
 
 export default function History({ navigate }) {
-  const { sessions, getSessionHands, getSessionTells, sessionPnL, deleteSession, activeSessionId } = usePoker()
+  const { sessions, getSessionHands, sessionPnL, deleteSession, activeSessionId } = usePoker()
 
   const sorted = [...sessions].sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))
 
@@ -31,11 +31,11 @@ export default function History({ navigate }) {
       <div className="space-y-3">
         {sorted.map(s => {
           const hands = getSessionHands(s.id)
-          const tells = getSessionTells(s.id)
           const pnl = sessionPnL(s.id)
           const isActive = s.id === activeSessionId
-          const accurateTells = tells.filter(t => t.outcome === 'accurate').length
-          const resolvedTells = tells.filter(t => t.outcome !== 'pending').length
+          const reads = hands.filter(h => h.liveRead)
+          const accurateTells = reads.filter(h => h.liveRead.outcome === 'accurate').length
+          const resolvedTells = reads.filter(h => h.liveRead.outcome !== 'pending').length
 
           return (
             <div
@@ -62,7 +62,7 @@ export default function History({ navigate }) {
                   </div>
                   <div className="flex items-center gap-3 mt-2">
                     <Stat label="Hands" value={hands.length} />
-                    <Stat label="Tells" value={tells.length} />
+                    <Stat label="Reads" value={reads.length} />
                     {resolvedTells > 0 && (
                       <Stat
                         label="Accuracy"

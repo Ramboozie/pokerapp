@@ -4,8 +4,8 @@ import BottomNav from './components/BottomNav.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import SessionSetup from './pages/SessionSetup.jsx'
 import HandLogger from './pages/HandLogger.jsx'
-import TellLogger from './pages/TellLogger.jsx'
 import History from './pages/History.jsx'
+import EndSession from './pages/EndSession.jsx'
 import SessionDetail from './pages/SessionDetail.jsx'
 
 export default function App() {
@@ -17,15 +17,15 @@ export default function App() {
     setPageParams(params)
   }
 
-  const showNav = !['session-setup'].includes(page)
+  const showNav = !['session-setup', 'end-session'].includes(page)
 
   const renderPage = () => {
     switch (page) {
       case 'dashboard':     return <Dashboard navigate={navigate} />
       case 'session-setup': return <SessionSetup navigate={navigate} />
       case 'hand':          return <HandLogger navigate={navigate} />
-      case 'tell':          return <TellLogger navigate={navigate} params={pageParams} />
       case 'history':       return <History navigate={navigate} />
+      case 'end-session':   return <EndSession navigate={navigate} />
       case 'session-detail':return <SessionDetail navigate={navigate} params={pageParams} />
       default:              return <Dashboard navigate={navigate} />
     }

@@ -94,6 +94,13 @@ export function PokerProvider({ children }) {
     }))
   }
 
+  const updateHand = (handId, updates) => {
+    setState(prev => ({
+      ...prev,
+      hands: prev.hands.map(h => h.id === handId ? { ...h, ...updates } : h),
+    }))
+  }
+
   const deleteHand = (handId) => {
     setState(prev => ({
       ...prev,
@@ -122,12 +129,13 @@ export function PokerProvider({ children }) {
 
   const getSessionHands = (sid) => state.hands.filter(h => h.sessionId === sid)
   const getSessionTells = (sid) => state.tells.filter(t => t.sessionId === sid)
+  const getHandsWithTells = (sid) => state.hands.filter(h => h.sessionId === sid && h.liveRead)
 
   const sessionPnL = (sid) => {
     const hands = state.hands.filter(h => h.sessionId === sid)
     return hands.reduce((sum, h) => {
-      if (h.result === 'won') return sum + (Number(h.amount) || 0)
-      if (h.result === 'lost') return sum - (Number(h.amount) || 0)
+      if (h.result === 'won' || h.result === 'bluff-success') return sum + (Number(h.amount) || 0)
+      if (h.result === 'lost' || h.result === 'bluff-fail')  return sum - (Number(h.amount) || 0)
       return sum
     }, 0)
   }
@@ -144,11 +152,13 @@ export function PokerProvider({ children }) {
       logHand,
       logTell,
       updateTell,
+      updateHand,
       deleteHand,
       deleteTell,
       deleteSession,
       getSessionHands,
       getSessionTells,
+      getHandsWithTells,
       sessionPnL,
     }}>
       {children}

@@ -1,0 +1,103 @@
+export const PREFLOP_ORDER  = ['UTG', 'UTG+1', 'MP', 'HJ', 'CO', 'BTN', 'SB', 'BB']
+export const POSTFLOP_ORDER = ['SB', 'BB', 'UTG', 'UTG+1', 'MP', 'HJ', 'CO', 'BTN']
+
+export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = new Set()) {
+  const fullOrder = isPreflop ? PREFLOP_ORDER : POSTFLOP_ORDER
+  const order = fullOrder.filter(p => allPlayers.includes(p))
+
+  const foldedThisStreet = new Set(actions.filter(a => a.type === 'fold').map(a => a.actor))
+  const foldedPlayers = new Set([...alreadyFolded, ...foldedThisStreet])
+  const activePlayers = order.filter(p => !foldedPlayers.has(p))
+
+  if (activePlayers.length <= 1) {
+    return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
+  }
+
+  let lastAggressorIdx = -1
+  for (let i = actions.length - 1; i >= 0; i--) {
+    if (actions[i].type === 'bet' || actions[i].type === 'raise') {
+      lastAggressorIdx = i; break
+    }
+  }
+
+  if (lastAggressorIdx === -1) {
+    const acted = new Set(actions.filter(a => a.type === 'check' || a.type === 'call').map(a => a.actor))
+    const nextPlayer = activePlayers.find(p => !acted.has(p))
+    if (!nextPlayer) return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
+    const availableActions = isPreflop
+      ? (nextPlayer === 'BB' ? ['check', 'raise'] : ['call', 'raise'])
+      : ['check', 'bet']
+    return { currentActor: nextPlayer, availableActions, isComplete: false, foldedPlayers }
+  }
+
+  const lastAggressor = actions[lastAggressorIdx].actor
+  const actedAfterRaise = new Set(actions.slice(lastAggressorIdx + 1).map(a => a.actor))
+  const aggressorIdxInOrder = order.indexOf(lastAggressor)
+  const rotatedOrder = [
+    ...order.slice(aggressorIdxInOrder + 1),
+    ...order.slice(0, aggressorIdxInOrder),
+  ].filter(p => activePlayers.includes(p))
+
+  const nextPlayer = rotatedOrder.find(p => !actedAfterRaise.has(p))
+  if (!nextPlayer) return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
+  const raiseCount = actions.filter(a => a.type === 'bet' || a.type === 'raise').length
+  const availableActions = (isPreflop && raiseCount < 2) ? ['call', 'raise'] : ['fold', 'call', 'raise']
+  return { currentActor: nextPlayer, availableActions, isComplete: false, foldedPlayers }
+}
+
+export function computePot(streetActions, sb = 0, bb = 0) {
+  let total = sb + bb
+  let lastAgg = bb
+  ;(streetActions.preflop || []).forEach(a => {
+    const alreadyIn = a.actor === 'BB' ? bb : a.actor === 'SB' ? sb : 0
+    if (a.type === 'bet' || a.type === 'raise') {
+      total += (a.size || 0) - alreadyIn; lastAgg = a.size || 0
+    } else if (a.type === 'call') {
+      total += lastAgg - alreadyIn
+    }
+  })
+  ;['flop', 'turn', 'river'].forEach(street => {
+    let streetLastAgg = 0
+    ;(streetActions[street] || []).forEach(a => {
+      if (a.type === 'bet' || a.type === 'raise') {
+        total += (a.size || 0); streetLastAgg = a.size || 0
+      } else if (a.type === 'call') {
+        total += streetLastAgg
+      }
+    })
+  })
+  return total
+}
+
+export function getNextActions(actions) {
+  if (!actions.length) return ['check', 'bet']
+  const last = actions[actions.length - 1]
+  if (last.type === 'check') {
+    const prev = actions[actions.length - 2]
+    if (prev && prev.type === 'check') return []
+    return ['check', 'bet']
+  }
+  if (last.type === 'bet' || last.type === 'raise') return ['fold', 'call', 'raise']
+  return []
+}
+
+export function compoundLabel(actions, idx) {
+  const a = actions[idx]
+  if (a.type === 'raise') {
+    const raiseCount = actions.slice(0, idx + 1).filter(x => x.type === 'raise').length
+    if (raiseCount === 1) {
+      const prevWasCheck = actions.slice(0, idx).some(x => x.actor === a.actor && x.type === 'check')
+      return prevWasCheck ? 'chk-raise' : 'raise'
+    }
+    return `${raiseCount + 1}-bet`
+  }
+  return a.type
+}
+
+export function formatStreetSeq(actions) {
+  if (!actions || !actions.length) return ''
+  return actions.map((a, i) => {
+    const size = a.size ? `(${a.size})` : ''
+    return `${a.actor}:${compoundLabel(actions, i)}${size}`
+  }).join(' ')
+}

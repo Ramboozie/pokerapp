@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { X } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
-import { GAME_TYPES, STAKES_PRESETS } from '../constants/gameConstants.js'
+import { STAKES_PRESETS } from '../constants/gameConstants.js'
 
 export default function SessionSetup({ navigate }) {
   const { startSession } = usePoker()
-  const [gameType, setGameType] = useState('NLH')
   const [stakes, setStakes] = useState('')
   const [customStakes, setCustomStakes] = useState('')
   const [venue, setVenue] = useState('')
@@ -16,7 +15,7 @@ export default function SessionSetup({ navigate }) {
 
   const handleStart = () => {
     if (!finalStakes) return
-    startSession({ gameType, stakes: finalStakes, venue, notes })
+    startSession({ gameType: 'NLH', stakes: finalStakes, venue, notes })
     navigate('dashboard')
   }
 
@@ -33,14 +32,6 @@ export default function SessionSetup({ navigate }) {
       </div>
 
       <div className="space-y-6">
-        <Field label="Game Type">
-          <div className="flex flex-wrap gap-2">
-            {GAME_TYPES.map(g => (
-              <Chip key={g} label={g} selected={gameType === g} onSelect={() => setGameType(g)} />
-            ))}
-          </div>
-        </Field>
-
         <Field label="Stakes">
           <div className="flex flex-wrap gap-2">
             {STAKES_PRESETS.map(s => (

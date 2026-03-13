@@ -1,6 +1,6 @@
-import { CreditCard, Eye, StopCircle, PlayCircle, ChevronRight, TrendingUp, TrendingDown } from 'lucide-react'
+import { CreditCard, StopCircle, PlayCircle, ChevronRight } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
-import { OUTCOME_STYLES, TELL_CATEGORY_COLOR } from '../constants/gameConstants.js'
+import { TELL_CATEGORY_COLOR } from '../constants/gameConstants.js'
 
 function formatDuration(startedAt) {
   const ms = Date.now() - new Date(startedAt).getTime()
@@ -14,7 +14,7 @@ function formatTime(iso) {
 }
 
 export default function Dashboard({ navigate }) {
-  const { activeSession, getSessionHands, getSessionTells, sessionPnL, endSession, sessions } = usePoker()
+  const { activeSession, getSessionHands, sessionPnL, endSession, sessions } = usePoker()
 
   if (!activeSession) {
     const recent = [...sessions]
@@ -47,7 +47,6 @@ export default function Dashboard({ navigate }) {
               {recent.map(s => {
                 const pnl = sessionPnL(s.id)
                 const hands = getSessionHands(s.id)
-                const tells = getSessionTells(s.id)
                 return (
                   <button
                     key={s.id}
@@ -61,7 +60,7 @@ export default function Dashboard({ navigate }) {
                       </div>
                       <div className="text-gray-500 text-xs mt-0.5">
                         {new Date(s.startedAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
-                        {' · '}{hands.length} hands · {tells.length} tells
+                        {' · '}{hands.length} hands · {hands.filter(h => h.liveRead).length} reads
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -89,9 +88,11 @@ export default function Dashboard({ navigate }) {
   }
 
   const hands = getSessionHands(activeSession.id)
-  const tells = getSessionTells(activeSession.id)
   const pnl = sessionPnL(activeSession.id)
-  const recentTells = [...tells].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 4)
+  const recentReads = [...hands]
+    .filter(h => h.liveRead)
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    .slice(0, 4)
 
   return (
     <div className="px-4 pt-8 pb-4">
@@ -108,9 +109,7 @@ export default function Dashboard({ navigate }) {
           <p className="text-gray-500 text-sm">{formatDuration(activeSession.startedAt)}</p>
         </div>
         <button
-          onClick={() => {
-            if (confirm('End this session?')) { endSession(); navigate('dashboard') }
-          }}
+          onClick={() => navigate('end-session')}
           className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-red-400 text-sm font-medium px-3 py-2 rounded-xl active:bg-gray-700"
         >
           <StopCircle size={15} />
@@ -120,7 +119,7 @@ export default function Dashboard({ navigate }) {
 
       <div className="grid grid-cols-3 gap-2 mb-5">
         <StatCard label="Hands" value={hands.length} />
-        <StatCard label="Tells" value={tells.length} />
+        <StatCard label="Reads" value={hands.filter(h => h.liveRead).length} />
         <StatCard
           label="P&L"
           value={pnl === 0 ? '—' : `${pnl > 0 ? '+' : ''}${pnl}`}
@@ -128,37 +127,30 @@ export default function Dashboard({ navigate }) {
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-3 mb-6">
+      <div className="mb-6">
         <button
           onClick={() => navigate('hand')}
-          className="flex flex-col items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold py-5 rounded-2xl transition-colors shadow-lg shadow-emerald-900/40"
+          className="w-full flex items-center justify-center gap-3 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold py-5 rounded-2xl transition-colors shadow-lg shadow-emerald-900/40"
         >
           <CreditCard size={24} />
-          <span className="text-base">Log Hand</span>
-        </button>
-        <button
-          onClick={() => navigate('tell')}
-          className="flex flex-col items-center justify-center gap-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold py-5 rounded-2xl transition-colors shadow-lg shadow-blue-900/40"
-        >
-          <Eye size={24} />
-          <span className="text-base">Log Tell</span>
+          <span className="text-lg">Log Hand</span>
         </button>
       </div>
 
-      {recentTells.length > 0 && (
+      {recentReads.length > 0 && (
         <div>
           <div className="flex items-center justify-between mb-2">
-            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Recent Tells</h3>
+            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Recent Live Reads</h3>
             <button
-              onClick={() => navigate('session-detail', { sessionId: activeSession.id, tab: 'tells' })}
+              onClick={() => navigate('session-detail', { sessionId: activeSession.id, tab: 'hands' })}
               className="text-emerald-500 text-xs"
             >
               View all
             </button>
           </div>
           <div className="space-y-2">
-            {recentTells.map(tell => (
-              <TellRow key={tell.id} tell={tell} navigate={navigate} />
+            {recentReads.map(hand => (
+              <LiveReadRow key={hand.id} hand={hand} navigate={navigate} activeSession={activeSession} />
             ))}
           </div>
         </div>
@@ -176,42 +168,48 @@ function StatCard({ label, value, valueClass = 'text-white' }) {
   )
 }
 
-function TellRow({ tell, navigate }) {
-  const { updateTell } = usePoker()
-  const catColor = TELL_CATEGORY_COLOR[tell.tellCategory] || 'bg-gray-700 text-gray-400 border-gray-600'
-  const outcomeStyle = OUTCOME_STYLES[tell.outcome] || OUTCOME_STYLES.pending
+const OUTCOME_BADGE = {
+  pending:     'bg-gray-700 text-gray-400',
+  accurate:   'bg-emerald-700/60 text-emerald-300',
+  inaccurate: 'bg-red-800/60 text-red-300',
+}
+const OUTCOME_CYCLE = { pending: 'accurate', accurate: 'inaccurate', inaccurate: 'pending' }
+
+function LiveReadRow({ hand, navigate, activeSession }) {
+  const { updateHand } = usePoker()
+  const lr = hand.liveRead
+  const catColor = TELL_CATEGORY_COLOR[lr.category] || 'bg-gray-700 text-gray-400 border-gray-600'
 
   const cycleOutcome = (e) => {
     e.stopPropagation()
-    const next = { pending: 'accurate', accurate: 'inaccurate', inaccurate: 'pending' }
-    updateTell(tell.id, { outcome: next[tell.outcome] || 'pending' })
+    updateHand(hand.id, { liveRead: { ...lr, outcome: OUTCOME_CYCLE[lr.outcome] || 'pending' } })
   }
 
   return (
     <div
       className="bg-gray-900 border border-gray-800 rounded-xl p-3 flex items-center gap-3"
-      onClick={() => navigate('session-detail', { sessionId: tell.sessionId, tab: 'tells' })}
+      onClick={() => navigate('session-detail', { sessionId: activeSession.id, tab: 'hands' })}
     >
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5 mb-0.5">
-          <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${catColor}`}>
-            {tell.tellCategory}
+          <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded border capitalize ${catColor}`}>
+            {lr.category}
           </span>
-          <span className="text-gray-500 text-xs">{tell.playerLabel || 'Unknown'}</span>
-          <span className="text-gray-600 text-xs ml-auto">{formatTime(tell.timestamp)}</span>
+          <span className="text-gray-500 text-xs">{hand.position}</span>
+          <span className="text-gray-600 text-xs ml-auto">{formatTime(hand.timestamp)}</span>
         </div>
-        <p className="text-gray-300 text-sm truncate">{tell.tellDescription || '—'}</p>
-        <div className="flex items-center gap-1 mt-1">
+        <p className="text-gray-300 text-sm truncate">{lr.finding || '—'}</p>
+        <div className="flex items-center gap-0.5 mt-1">
           {Array.from({ length: 5 }, (_, i) => (
-            <span key={i} className={`text-xs ${i < tell.confidence ? 'text-yellow-400' : 'text-gray-700'}`}>★</span>
+            <span key={i} className={`text-xs ${i < lr.confidence ? 'text-yellow-400' : 'text-gray-700'}`}>★</span>
           ))}
         </div>
       </div>
       <button
         onClick={cycleOutcome}
-        className={`shrink-0 text-[10px] font-semibold px-2 py-1 rounded-lg ${outcomeStyle.badge}`}
+        className={`shrink-0 text-[10px] font-semibold px-2 py-1 rounded-lg ${OUTCOME_BADGE[lr.outcome] || OUTCOME_BADGE.pending}`}
       >
-        {outcomeStyle.label}
+        {lr.outcome} ↻
       </button>
     </div>
   )
