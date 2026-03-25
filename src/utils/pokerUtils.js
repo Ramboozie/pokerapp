@@ -69,6 +69,73 @@ export function computePot(streetActions, sb = 0, bb = 0) {
   return total
 }
 
+export function computePots(streetActions, sb = 0, bb = 0, allInPlayers = {}) {
+  // Build each player's total committed chips
+  const committed = {}
+  const addCommit = (actor, amount) => { committed[actor] = (committed[actor] || 0) + amount }
+
+  // Seed blinds
+  if (sb > 0) { const sbActor = Object.keys(allInPlayers).find(a => a === 'SB') || 'SB'; addCommit(sbActor, sb) }
+  if (bb > 0) { const bbActor = Object.keys(allInPlayers).find(a => a === 'BB') || 'BB'; addCommit(bbActor, bb) }
+
+  let lastAgg = bb
+  ;(streetActions.preflop || []).forEach(a => {
+    const alreadyIn = a.actor === 'BB' ? bb : a.actor === 'SB' ? sb : 0
+    if (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') {
+      const net = (a.size || 0) - alreadyIn; addCommit(a.actor, net); lastAgg = a.size || 0
+    } else if (a.type === 'call') {
+      addCommit(a.actor, lastAgg - alreadyIn)
+    }
+  })
+  ;['flop', 'turn', 'river'].forEach(street => {
+    let streetLastAgg = 0
+    ;(streetActions[street] || []).forEach(a => {
+      if (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') {
+        addCommit(a.actor, a.size || 0); streetLastAgg = a.size || 0
+      } else if (a.type === 'call') {
+        addCommit(a.actor, streetLastAgg)
+      }
+    })
+  })
+
+  const players = Object.keys(committed)
+  if (!players.length) return { main: sb + bb, sides: [], total: sb + bb }
+
+  // All-in levels sorted ascending
+  const allInAmounts = Object.entries(allInPlayers)
+    .map(([actor, amount]) => ({ actor, cap: amount }))
+    .sort((a, b) => a.cap - b.cap)
+
+  if (!allInAmounts.length) {
+    const total = Object.values(committed).reduce((s, v) => s + v, 0)
+    return { main: total, sides: [], total }
+  }
+
+  const pots = []
+  let prevCap = 0
+  const remaining = { ...committed }
+
+  for (const { cap } of allInAmounts) {
+    const level = cap - prevCap
+    if (level <= 0) continue
+    let potAmount = 0
+    for (const p of players) {
+      const contrib = Math.min(remaining[p] || 0, level)
+      potAmount += contrib
+      remaining[p] = (remaining[p] || 0) - contrib
+    }
+    pots.push(potAmount)
+    prevCap = cap
+  }
+
+  // Remaining chips form the last side pot (players not all-in)
+  const leftover = Object.values(remaining).reduce((s, v) => s + v, 0)
+  if (leftover > 0) pots.push(leftover)
+
+  const total = pots.reduce((s, v) => s + v, 0)
+  return { main: pots[0] || 0, sides: pots.slice(1), total }
+}
+
 export function getNextActions(actions) {
   if (!actions.length) return ['check', 'bet']
   const last = actions[actions.length - 1]

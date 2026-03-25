@@ -1,5 +1,8 @@
-import { ChevronRight, Trash2 } from 'lucide-react'
+import { ChevronRight, Trash2, Download, Upload } from 'lucide-react'
+import { useRef } from 'react'
 import { usePoker } from '../store/PokerContext.jsx'
+
+const STORAGE_KEY = 'poker-notes-v1'
 
 function formatDate(iso) {
   return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
@@ -14,12 +17,62 @@ function formatDuration(startedAt, endedAt) {
 
 export default function History({ navigate }) {
   const { sessions, getSessionHands, sessionPnL, deleteSession, activeSessionId } = usePoker()
+  const restoreRef = useRef(null)
+
+  const handleBackup = () => {
+    const data = localStorage.getItem(STORAGE_KEY) || '{}'
+    const blob = new Blob([data], { type: 'application/json' })
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    a.href     = url
+    a.download = `poker-notes-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleRestore = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result)
+        if (!parsed.sessions || !parsed.hands) {
+          alert('Invalid backup file.')
+          return
+        }
+        if (confirm(`Restore ${parsed.sessions.length} sessions and ${parsed.hands.length} hands? This will replace your current data.`)) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed))
+          window.location.reload()
+        }
+      } catch {
+        alert('Could not read backup file.')
+      }
+    }
+    reader.readAsText(file)
+    e.target.value = ''
+  }
 
   const sorted = [...sessions].sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))
 
   return (
     <div className="px-4 pt-8 pb-4">
-      <h1 className="text-xl font-bold text-white mb-5">Session History</h1>
+      <div className="flex items-center justify-between mb-5">
+        <h1 className="text-xl font-bold text-white">Session History</h1>
+        <div className="flex gap-2">
+          <button onClick={handleBackup}
+            className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
+            <Download size={13} />
+            Backup
+          </button>
+          <button onClick={() => restoreRef.current?.click()}
+            className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
+            <Upload size={13} />
+            Restore
+          </button>
+          <input ref={restoreRef} type="file" accept=".json" className="hidden" onChange={handleRestore} />
+        </div>
+      </div>
 
       {sorted.length === 0 && (
         <div className="text-center py-16 text-gray-600">
@@ -34,8 +87,8 @@ export default function History({ navigate }) {
           const pnl = sessionPnL(s.id)
           const isActive = s.id === activeSessionId
           const reads = hands.filter(h => h.liveRead)
-          const accurateTells = reads.filter(h => h.liveRead.outcome === 'accurate').length
-          const resolvedTells = reads.filter(h => h.liveRead.outcome !== 'pending').length
+          const accurateTells = reads.filter(h => h.liveRead.outcome === 'correct').length
+          const resolvedTells = reads.filter(h => h.liveRead.outcome === 'correct' || h.liveRead.outcome === 'incorrect').length
 
           return (
             <div

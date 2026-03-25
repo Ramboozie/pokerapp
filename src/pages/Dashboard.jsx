@@ -1,6 +1,6 @@
 import { CreditCard, StopCircle, PlayCircle, ChevronRight } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
-import { TELL_CATEGORY_COLOR } from '../constants/gameConstants.js'
+import { TELL_CATEGORY_COLOR, RESULT_STYLES } from '../constants/gameConstants.js'
 
 function formatDuration(startedAt) {
   const ms = Date.now() - new Date(startedAt).getTime()
@@ -127,7 +127,7 @@ export default function Dashboard({ navigate }) {
         />
       </div>
 
-      <div className="mb-6">
+      <div className="mb-4">
         <button
           onClick={() => navigate('hand')}
           className="w-full flex items-center justify-center gap-3 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold py-5 rounded-2xl transition-colors shadow-lg shadow-emerald-900/40"
@@ -136,6 +136,36 @@ export default function Dashboard({ navigate }) {
           <span className="text-lg">Log Hand</span>
         </button>
       </div>
+
+      {(() => {
+        const last = [...hands].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0]
+        if (!last) return null
+        const rStyle = RESULT_STYLES[last.result]
+        const amt = Number(last.amount) || 0
+        return (
+          <div className="mb-5 bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 flex items-center gap-3">
+            <div className="text-xs text-gray-500 font-medium uppercase tracking-wide shrink-0">Last Hand</div>
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              {last.position && (
+                <span className="text-xs font-semibold text-gray-300 bg-gray-800 border border-gray-700 px-2 py-0.5 rounded-lg">{last.position}</span>
+              )}
+              {rStyle && (
+                <span className={`text-xs font-semibold px-2 py-0.5 rounded-lg ${rStyle.bg} text-white`}>{rStyle.label}</span>
+              )}
+              {amt > 0 && (
+                <span className={`text-xs font-semibold ${
+                  last.result === 'won' || last.result === 'bluff-success' ? 'text-emerald-400' : 'text-red-400'
+                }`}>
+                  {last.result === 'won' || last.result === 'bluff-success' ? '+' : '-'}${amt}
+                </span>
+              )}
+              {last.potSize > 0 && (
+                <span className="text-xs text-gray-500 ml-auto">Pot ${last.potSize}</span>
+              )}
+            </div>
+          </div>
+        )
+      })()}
 
       {recentReads.length > 0 && (
         <div>
@@ -169,11 +199,10 @@ function StatCard({ label, value, valueClass = 'text-white' }) {
 }
 
 const OUTCOME_BADGE = {
-  pending:     'bg-gray-700 text-gray-400',
-  accurate:   'bg-emerald-700/60 text-emerald-300',
-  inaccurate: 'bg-red-800/60 text-red-300',
+  correct:   'bg-emerald-700/60 text-emerald-300',
+  incorrect: 'bg-red-800/60 text-red-300',
 }
-const OUTCOME_CYCLE = { pending: 'accurate', accurate: 'inaccurate', inaccurate: 'pending' }
+const OUTCOME_CYCLE = { correct: 'incorrect', incorrect: 'correct' }
 
 function LiveReadRow({ hand, navigate, activeSession }) {
   const { updateHand } = usePoker()
@@ -182,7 +211,7 @@ function LiveReadRow({ hand, navigate, activeSession }) {
 
   const cycleOutcome = (e) => {
     e.stopPropagation()
-    updateHand(hand.id, { liveRead: { ...lr, outcome: OUTCOME_CYCLE[lr.outcome] || 'pending' } })
+    updateHand(hand.id, { liveRead: { ...lr, outcome: OUTCOME_CYCLE[lr.outcome] || 'correct' } })
   }
 
   return (
@@ -207,7 +236,7 @@ function LiveReadRow({ hand, navigate, activeSession }) {
       </div>
       <button
         onClick={cycleOutcome}
-        className={`shrink-0 text-[10px] font-semibold px-2 py-1 rounded-lg ${OUTCOME_BADGE[lr.outcome] || OUTCOME_BADGE.pending}`}
+        className={`shrink-0 text-[10px] font-semibold px-2 py-1 rounded-lg ${OUTCOME_BADGE[lr.outcome] || OUTCOME_BADGE.correct}`}
       >
         {lr.outcome} ↻
       </button>

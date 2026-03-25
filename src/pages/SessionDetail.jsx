@@ -38,48 +38,160 @@ export default function SessionDetail({ navigate, params = {} }) {
   const tells = getSessionTells(session.id)
   const pnl = sessionPnL(session.id)
   const handsWithRead = hands.filter(h => h.liveRead)
-  const accurateTells = handsWithRead.filter(h => h.liveRead.outcome === 'accurate').length
-  const resolvedTells = handsWithRead.filter(h => h.liveRead.outcome !== 'pending').length
-  const accuracy = resolvedTells > 0 ? Math.round((accurateTells / resolvedTells) * 100) : null
+  const correctTells  = handsWithRead.filter(h => h.liveRead.outcome === 'correct').length
+  const resolvedTells = handsWithRead.filter(h => h.liveRead.outcome === 'correct' || h.liveRead.outcome === 'incorrect').length
+  const accuracy = resolvedTells > 0 ? Math.round((correctTells / resolvedTells) * 100) : null
 
   const exportCSV = () => {
-    const fmtCard    = c => c ? `${c.rank}${c.suit}` : ''
-    const fmtCards   = arr => (arr || []).map(fmtCard).join(' ')
-    const normResult = r => r === 'bluff-success' ? 'won' : r === 'bluff-fail' ? 'lost' : r
+    const fmtCard  = c => c ? `${c.rank}${c.suit}` : ''
+    const fmtCards = arr => (arr || []).map(fmtCard).join(' ')
+    const q        = s => `"${(s || '').toString().replace(/"/g, '""')}"`
 
-    const rows = [
-      ['TIME', 'POSITION', 'EFF_STACK', 'PLAYERS', 'POT',
-       'HERO_CARDS', 'VILLAIN_CARDS', 'FLOP_BOARD', 'TURN_BOARD', 'RIVER_BOARD',
-       'PREFLOP', 'FLOP', 'TURN', 'RIVER',
-       'RESULT', 'RESULT_NORMALIZED', 'AMOUNT', 'NOTES',
-       'TELL_CATEGORY', 'TELL_FINDING', 'TELL_CONFIDENCE', 'TELL_OUTCOME'],
+    // Result helpers
+    const handWon      = r => r === 'won' || r === 'bluff-success' || r === 'chopped'
+    const handLost     = r => r === 'lost' || r === 'bluff-fail' || r === 'folded'
+    const isBluff      = r => r === 'bluff-success' || r === 'bluff-fail'
+    const bluffSuccess = r => r === 'bluff-success'
+    const wentShowdown = r => r === 'won' || r === 'lost' || r === 'chopped'
+    const normResult   = r => {
+      if (r === 'won' || r === 'bluff-success') return 'win'
+      if (r === 'chopped') return 'chop'
+      return 'loss'
+    }
+
+    const heroSeq = (actions, heroPos) =>
+      actions
+        .filter(a => a.actor === heroPos)
+        .map(a => `${compoundLabel(actions, actions.indexOf(a))}${a.size ? `(${a.size})` : ''}`)
+        .join(' ')
+    const villainSeq = (actions, heroPos) =>
+      actions
+        .filter(a => a.actor !== heroPos)
+        .map(a => `${a.actor}:${compoundLabel(actions, actions.indexOf(a))}${a.size ? `(${a.size})` : ''}`)
+        .join(' ')
+
+    // HERO_LINE: summarise hero's action across all streets as a compact line
+    const heroLine = (sa, pos) => {
+      const STREETS = ['preflop', 'flop', 'turn', 'river']
+      return STREETS.map(s => {
+        const acts = (sa[s] || []).filter(a => a.actor === pos)
+        if (!acts.length) return null
+        return acts.map(a => compoundLabel(sa[s], sa[s].indexOf(a))).join('-')
+      }).filter(Boolean).join(' / ')
+    }
+
+    // BOARD_TEXTURE: derive from flop cards automatically
+    // dynamic = many cards above the board can shift the nuts (e.g. J83r — 9,T,Q,K,A all change best hand)
+    const boardTexture = (flop) => {
+      if (!flop || flop.length < 3) return ''
+      const ranks = flop.map(c => c.rank)
+      const suits = flop.map(c => c.suit)
+      const rankOrder = ['2','3','4','5','6','7','8','9','T','J','Q','K','A']
+      const rankNums  = ranks.map(r => rankOrder.indexOf(r)).sort((a, b) => a - b)
+
+      const isPaired    = new Set(ranks).size < 3
+      const isMonotone  = new Set(suits).size === 1
+      const suitedTwo   = suits[0] === suits[1] || suits[1] === suits[2] || suits[0] === suits[2]
+      const gaps        = [rankNums[1] - rankNums[0], rankNums[2] - rankNums[1]]
+      const maxGap      = Math.max(...gaps)
+      const connected   = maxGap <= 2  // straight draw possible
+      const highRank    = rankNums[2]   // index of highest card (0=2 ... 12=A)
+      // cards strictly above the highest board card that could be overcards / change nuts
+      const overcardsAbove = 12 - highRank  // e.g. J=9 → 12-9=3 (Q,K,A above)
+      const manyAbove   = overcardsAbove >= 3
+
+      if (isPaired) return 'paired'
+      if (isMonotone || (connected && suitedTwo)) return 'wet'
+      // dynamic: a flush draw OR straight draw OR many high overcards can shift nuts
+      if (suitedTwo || connected || manyAbove) return 'dynamic'
+      return 'dry'
+    }
+
+    const STREETS = ['preflop', 'flop', 'turn', 'river']
+
+    // SESSION_HAND_NUM: sort hands by timestamp, assign 1-based index
+    const sortedHandIds = [...hands]
+      .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+      .map(h => h.id)
+
+    const header = [
+      'SESSION_HAND_NUM',
+      'DATE', 'TIME', 'VENUE', 'STAKES',
+      'HERO_CARDS', 'VILLAIN_CARDS',
+      'POSITION', 'VILLAIN_POSITIONS', 'EFF_STACK', 'PLAYERS',
+      'SEQ_PREFLOP',
+      'FLOP_BOARD', 'BOARD_TEXTURE', 'SEQ_FLOP',
+      'TURN_BOARD', 'SEQ_TURN',
+      'RIVER_BOARD', 'SEQ_RIVER',
+      'RESULT', 'RESULT_NORMALIZED',
+      'WIN', 'LOSS', 'CHOP',
+      'PNL',
+      'BLUFF_ATTEMPT', 'BLUFF_SUCCESS',
+      'WENT_TO_SHOWDOWN',
+      'NOTES',
+      'HERO_LINE',
+      'HERO_PREFLOP', 'HERO_FLOP', 'HERO_TURN', 'HERO_RIVER',
+      'VILLAIN_PREFLOP', 'VILLAIN_FLOP', 'VILLAIN_TURN', 'VILLAIN_RIVER',
+      'POT_TOTAL', 'MAIN_POT',
+      'TELL_CATEGORY', 'TELL_FINDING', 'TELL_CONFIDENCE', 'TELL_OUTCOME',
     ]
+
+    const rows = [header]
+
     hands.forEach(h => {
-      const sa = h.streetActions || {}
-      const lr = h.liveRead || {}
-      const bc = h.boardCards  || {}
+      const sa   = h.streetActions || {}
+      const lr   = h.liveRead      || {}
+      const bc   = h.boardCards    || {}
+      const r    = h.result        || ''
+      const amt  = Number(h.amount) || 0
+      const pos  = h.position      || ''
+      const handNum = sortedHandIds.indexOf(h.id) + 1
+      const pnl  = handWon(r) ? amt : handLost(r) ? -amt : ''
+
       rows.push([
-        formatTime(h.timestamp), h.position, h.effStack, h.numPlayers, h.potSize,
-        fmtCards(h.heroCards), fmtCards(h.villainCards),
-        fmtCards(bc.flop), fmtCard(bc.turn?.[0]), fmtCard(bc.river?.[0]),
-        `"${formatStreetSeq(sa.preflop||[]).replace(/"/g,'""')}"`,
-        `"${formatStreetSeq(sa.flop||[]).replace(/"/g,'""')}"`,
-        `"${formatStreetSeq(sa.turn||[]).replace(/"/g,'""')}"`,
-        `"${formatStreetSeq(sa.river||[]).replace(/"/g,'""')}"`,
-        h.result, normResult(h.result), h.amount,
-        `"${(h.notes||'').replace(/"/g,'""')}"`,
-        lr.category || '',
-        `"${(lr.finding||'').replace(/"/g,'""')}"`,
+        handNum,
+        new Date(h.timestamp).toLocaleDateString([], { year: 'numeric', month: '2-digit', day: '2-digit' }),
+        formatTime(h.timestamp),
+        session.venue  || '',
+        session.stakes || '',
+        fmtCards(h.heroCards),
+        fmtCards(h.villainCards),
+        pos,
+        (h.villainPositions || []).join(' '),
+        h.effStack,
+        h.numPlayers,
+        q(formatStreetSeq(sa.preflop || [])),
+        fmtCards(bc.flop), boardTexture(bc.flop), q(formatStreetSeq(sa.flop  || [])),
+        fmtCard(bc.turn?.[0]),  q(formatStreetSeq(sa.turn  || [])),
+        fmtCard(bc.river?.[0]), q(formatStreetSeq(sa.river || [])),
+        r,
+        normResult(r),
+        handWon(r)      ? 1 : 0,
+        handLost(r)     ? 1 : 0,
+        r === 'chopped' ? 1 : 0,
+        pnl,
+        isBluff(r)      ? 1 : 0,
+        bluffSuccess(r) ? 1 : 0,
+        wentShowdown(r) ? 1 : 0,
+        q(h.notes),
+        q(heroLine(sa, pos)),
+        ...STREETS.map(s => q(heroSeq(sa[s] || [], pos))),
+        ...STREETS.map(s => q(villainSeq(sa[s] || [], pos))),
+        h.potSize ?? '',
+        h.mainPot ?? h.potSize ?? '',
+        lr.category   || '',
+        q(lr.finding),
         lr.confidence || '',
-        lr.outcome || '',
+        lr.outcome    || '',
       ])
     })
-    const csv = rows.map(r => r.join(',')).join('\n')
+
+    const csv  = rows.map(r => r.join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `poker-session-${session.startedAt.slice(0,10)}.csv`
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    a.href     = url
+    a.download = `poker-session-${session.startedAt.slice(0, 10)}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -122,7 +234,7 @@ export default function SessionDetail({ navigate, params = {} }) {
 
       <div className="px-4 pt-4">
         {tab === 'overview' && (
-          <OverviewTab hands={hands} handsWithRead={handsWithRead} pnl={pnl} accuracy={accuracy} resolvedTells={resolvedTells} />
+          <OverviewTab hands={hands} handsWithRead={handsWithRead} pnl={pnl} accuracy={accuracy} resolvedTells={resolvedTells} correctTells={correctTells} />
         )}
         {tab === 'hands' && (
           <HandsTab hands={hands} deleteHand={deleteHand} updateHand={updateHand} />
@@ -135,7 +247,7 @@ export default function SessionDetail({ navigate, params = {} }) {
   )
 }
 
-function OverviewTab({ hands, handsWithRead, pnl, accuracy, resolvedTells }) {
+function OverviewTab({ hands, handsWithRead, pnl, accuracy, resolvedTells, correctTells }) {
   const categoryCounts = handsWithRead.reduce((acc, h) => {
     const cat = h.liveRead.category
     acc[cat] = (acc[cat] || 0) + 1
@@ -166,9 +278,9 @@ function OverviewTab({ hands, handsWithRead, pnl, accuracy, resolvedTells }) {
           <div className="space-y-2">
             {Object.entries(categoryCounts).sort((a, b) => b[1] - a[1]).map(([cat, count]) => {
               const catHands = handsWithRead.filter(h => h.liveRead.category === cat)
-              const catResolved = catHands.filter(h => h.liveRead.outcome !== 'pending')
-              const catAccurate = catHands.filter(h => h.liveRead.outcome === 'accurate').length
-              const catAcc = catResolved.length > 0 ? Math.round((catAccurate / catResolved.length) * 100) : null
+              const catResolved = catHands.filter(h => h.liveRead.outcome === 'correct' || h.liveRead.outcome === 'incorrect')
+              const catCorrect = catHands.filter(h => h.liveRead.outcome === 'correct').length
+              const catAcc = catResolved.length > 0 ? Math.round((catCorrect / catResolved.length) * 100) : null
               return (
                 <div key={cat} className="flex items-center gap-3">
                   <span className={`text-xs font-medium px-2 py-0.5 rounded border capitalize ${TELL_CATEGORY_COLOR[cat]}`}>{cat}</span>
@@ -217,11 +329,10 @@ function OverviewTab({ hands, handsWithRead, pnl, accuracy, resolvedTells }) {
   )
 }
 
-const OUTCOME_CYCLE = { pending: 'accurate', accurate: 'inaccurate', inaccurate: 'pending' }
+const OUTCOME_CYCLE = { correct: 'incorrect', incorrect: 'correct' }
 const OUTCOME_BADGE = {
-  pending:     'bg-gray-700 text-gray-400',
-  accurate:   'bg-emerald-700/60 text-emerald-300',
-  inaccurate: 'bg-red-800/60 text-red-300',
+  correct:   'bg-emerald-700/60 text-emerald-300',
+  incorrect: 'bg-red-800/60 text-red-300',
 }
 
 function HandsTab({ hands, deleteHand, updateHand }) {
@@ -296,8 +407,8 @@ function HandsTab({ hands, deleteHand, updateHand }) {
                     <span className="text-gray-300 text-xs">{h.liveRead.finding}</span>
                   </div>
                   <button
-                    onClick={() => updateHand(h.id, { liveRead: { ...h.liveRead, outcome: OUTCOME_CYCLE[h.liveRead.outcome] || 'pending' } })}
-                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-lg shrink-0 ${OUTCOME_BADGE[h.liveRead.outcome] || OUTCOME_BADGE.pending}`}
+                    onClick={() => updateHand(h.id, { liveRead: { ...h.liveRead, outcome: OUTCOME_CYCLE[h.liveRead.outcome] || 'correct' } })}
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-lg shrink-0 ${OUTCOME_BADGE[h.liveRead.outcome] || OUTCOME_BADGE.correct}`}
                   >
                     {h.liveRead.outcome} ↻
                   </button>
@@ -323,15 +434,14 @@ function TellsTab({ tells, updateTell, deleteTell }) {
   }
 
   const cycleOutcome = (tell) => {
-    const next = { pending: 'accurate', accurate: 'inaccurate', inaccurate: 'pending' }
-    updateTell(tell.id, { outcome: next[tell.outcome] || 'pending' })
+    updateTell(tell.id, { outcome: tell.outcome === 'correct' ? 'incorrect' : 'correct' })
   }
 
   return (
     <div className="space-y-2">
       {sorted.map(t => {
         const catColor = TELL_CATEGORY_COLOR[t.tellCategory] || 'bg-gray-700 text-gray-400 border-gray-600'
-        const outcomeStyle = OUTCOME_STYLES[t.outcome] || OUTCOME_STYLES.pending
+        const outcomeStyle = OUTCOME_STYLES[t.outcome] || OUTCOME_STYLES.correct
         return (
           <div key={t.id} className="bg-gray-900 border border-gray-800 rounded-xl p-3">
             <div className="flex items-start justify-between gap-2 mb-1.5">

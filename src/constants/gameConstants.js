@@ -25,12 +25,10 @@ export const RESULT_STYLES = {
 }
 
 export const TELL_CATEGORIES = [
-  { id: 'physical', label: 'Physical',  color: 'bg-purple-500/20 text-purple-400 border-purple-500/40' },
-  { id: 'betting',  label: 'Betting',   color: 'bg-blue-500/20 text-blue-400 border-blue-500/40'       },
-  { id: 'timing',   label: 'Timing',    color: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40'       },
-  { id: 'verbal',   label: 'Verbal',    color: 'bg-orange-500/20 text-orange-400 border-orange-500/40' },
-  { id: 'sizing',   label: 'Sizing',    color: 'bg-yellow-500/20 text-yellow-400 border-yellow-500/40' },
-  { id: 'other',    label: 'Other',     color: 'bg-gray-500/20 text-gray-400 border-gray-500/40'       },
+  { id: 'physical', label: 'Physical', color: 'bg-purple-500/20 text-purple-400 border-purple-500/40' },
+  { id: 'timing',   label: 'Timing',   color: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40'       },
+  { id: 'verbal',   label: 'Verbal',   color: 'bg-orange-500/20 text-orange-400 border-orange-500/40' },
+  { id: 'sizing',   label: 'Sizing',   color: 'bg-yellow-500/20 text-yellow-400 border-yellow-500/40' },
 ]
 
 export const TELL_CATEGORY_COLOR = Object.fromEntries(
@@ -38,7 +36,6 @@ export const TELL_CATEGORY_COLOR = Object.fromEntries(
 )
 
 export const OUTCOME_STYLES = {
-  pending:   { label: 'Pending',    badge: 'bg-gray-700 text-gray-300'     },
-  accurate:  { label: 'Accurate',   badge: 'bg-emerald-700 text-emerald-200' },
-  inaccurate:{ label: 'Inaccurate', badge: 'bg-red-800 text-red-200'       },
+  correct:   { label: 'Correct',   badge: 'bg-emerald-700 text-emerald-200' },
+  incorrect: { label: 'Incorrect', badge: 'bg-red-800 text-red-200'         },
 }
