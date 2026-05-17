@@ -47,12 +47,12 @@ export function PokerProvider({ children }) {
     return id
   }
 
-  const endSession = () => {
+  const endSession = (resultData = {}) => {
     setState(prev => ({
       ...prev,
       sessions: prev.sessions.map(s =>
         s.id === prev.activeSessionId
-          ? { ...s, endedAt: new Date().toISOString() }
+          ? { ...s, endedAt: new Date().toISOString(), ...resultData }
           : s
       ),
       activeSessionId: null,

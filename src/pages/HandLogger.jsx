@@ -37,7 +37,6 @@ export default function HandLogger({ navigate }) {
   const [effStack, setEffStack]     = useState('')
   const [numPlayers, setNumPlayers] = useState(2)
   const [result, setResult]         = useState('')
-  const [amount, setAmount]         = useState('')
   const [notes, setNotes]           = useState('')
 
   const [villainPositions, setVillainPositions] = useState([])
@@ -230,7 +229,7 @@ export default function HandLogger({ navigate }) {
 
   const resetForm = () => {
     setPosition(''); setEffStack(''); setNumPlayers(2)
-    setResult(''); setAmount(''); setNotes('')
+    setResult(''); setNotes('')
     setVillainPositions([]); setPositionsLocked(false)
     setStreetActions(BLANK_STREETS); setActiveStreet('preflop')
     clearPending()
@@ -253,7 +252,7 @@ export default function HandLogger({ navigate }) {
       mainPot: potBreakdown.main,
       sidePots: potBreakdown.sides,
       heroCards, villainCards, boardCards,
-      streetActions, result, amount: Number(amount) || 0, notes,
+      streetActions, result, notes,
       liveRead,
     })
     if (andNext) resetForm()
@@ -627,16 +626,6 @@ export default function HandLogger({ navigate }) {
           </div>
         </Field>
 
-        {(result === 'won' || result === 'lost' || result === 'bluff-success' || result === 'bluff-fail') && (
-          <Field label="Amount ($)">
-            <input
-              type="number" inputMode="numeric" value={amount}
-              onChange={e => setAmount(e.target.value)}
-              placeholder="e.g. 120"
-              className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm placeholder-gray-600 focus:outline-none focus:border-emerald-600"
-            />
-          </Field>
-        )}
 
         <div className="border-t border-dashed border-gray-700/70" />
 

@@ -9,23 +9,22 @@ function formatDuration(startedAt) {
 }
 
 export default function EndSession({ navigate }) {
-  const { activeSession, endSession, getSessionHands, sessionPnL } = usePoker()
-  const [ending, setEnding] = useState(false)
+  const { activeSession, endSession, getSessionHands } = usePoker()
+  const [sessionResult, setSessionResult] = useState('')
 
   useEffect(() => {
-    if (!activeSession) {
-      navigate('dashboard')
-    }
+    if (!activeSession) navigate('dashboard')
   }, [activeSession])
 
   if (!activeSession) return null
 
-  const hands = getSessionHands(activeSession.id)
-  const pnl = sessionPnL(activeSession.id)
+  const hands  = getSessionHands(activeSession.id)
+  const net    = Number(sessionResult) || 0
+  const hasResult = sessionResult !== ''
 
   const handleEnd = () => {
-    setEnding(true)
-    endSession()
+    const resultData = hasResult ? { sessionNet: net } : {}
+    endSession(resultData)
   }
 
   return (
@@ -55,14 +54,24 @@ export default function EndSession({ navigate }) {
             <span className="text-white font-medium">{formatDuration(activeSession.startedAt)}</span>
           </div>
           <div className="flex justify-between text-sm">
-            <span className="text-gray-500">Hands</span>
+            <span className="text-gray-500">Hands logged</span>
             <span className="text-white font-medium">{hands.length}</span>
           </div>
-          {pnl !== 0 && (
-            <div className="flex justify-between text-sm border-t border-gray-800 pt-2 mt-2">
-              <span className="text-gray-500">P&amp;L</span>
-              <span className={`font-bold ${pnl > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                {pnl > 0 ? '+' : ''}${Math.abs(pnl)}
+        </div>
+
+        <div className="space-y-3">
+          <p className="text-sm font-medium text-gray-400">Session Result (optional)</p>
+          <input
+            type="number" inputMode="numeric" value={sessionResult}
+            onChange={e => setSessionResult(e.target.value)}
+            placeholder="e.g. +250 or -150"
+            className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm placeholder-gray-600 focus:outline-none focus:border-emerald-600"
+          />
+          {hasResult && (
+            <div className="flex justify-between items-center bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+              <span className="text-sm text-gray-500">Net result</span>
+              <span className={`text-lg font-bold ${net > 0 ? 'text-emerald-400' : net < 0 ? 'text-red-400' : 'text-gray-400'}`}>
+                {net > 0 ? '+' : ''}${net}
               </span>
             </div>
           )}

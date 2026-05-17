@@ -198,21 +198,9 @@ function StatCard({ label, value, valueClass = 'text-white' }) {
   )
 }
 
-const OUTCOME_BADGE = {
-  correct:   'bg-emerald-700/60 text-emerald-300',
-  incorrect: 'bg-red-800/60 text-red-300',
-}
-const OUTCOME_CYCLE = { correct: 'incorrect', incorrect: 'correct' }
-
 function LiveReadRow({ hand, navigate, activeSession }) {
-  const { updateHand } = usePoker()
   const lr = hand.liveRead
   const catColor = TELL_CATEGORY_COLOR[lr.category] || 'bg-gray-700 text-gray-400 border-gray-600'
-
-  const cycleOutcome = (e) => {
-    e.stopPropagation()
-    updateHand(hand.id, { liveRead: { ...lr, outcome: OUTCOME_CYCLE[lr.outcome] || 'correct' } })
-  }
 
   return (
     <div
@@ -234,12 +222,6 @@ function LiveReadRow({ hand, navigate, activeSession }) {
           ))}
         </div>
       </div>
-      <button
-        onClick={cycleOutcome}
-        className={`shrink-0 text-[10px] font-semibold px-2 py-1 rounded-lg ${OUTCOME_BADGE[lr.outcome] || OUTCOME_BADGE.correct}`}
-      >
-        {lr.outcome} ↻
-      </button>
     </div>
   )
 }
