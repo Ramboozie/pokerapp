@@ -38,4 +38,5 @@ export const TELL_CATEGORY_COLOR = Object.fromEntries(
 export const OUTCOME_STYLES = {
   correct:   { label: 'Correct',   badge: 'bg-emerald-700 text-emerald-200' },
   incorrect: { label: 'Incorrect', badge: 'bg-red-800 text-red-200'         },
+  'n/a':     { label: 'N/A',       badge: 'bg-gray-700 text-gray-200'       },
 }

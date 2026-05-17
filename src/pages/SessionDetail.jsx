@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ChevronLeft, Download, Trash2 } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { POSITION_COLORS, RESULT_STYLES, TELL_CATEGORY_COLOR, OUTCOME_STYLES } from '../constants/gameConstants.js'
-import { compoundLabel, formatStreetSeq } from '../utils/pokerUtils.js'
+import { compoundLabel, formatStreetSeq, impliedSize } from '../utils/pokerUtils.js'
 
 const STREET_LABELS = { preflop: 'Pre', flop: 'Flop', turn: 'Turn', river: 'River' }
 const STREET_KEYS   = ['preflop', 'flop', 'turn', 'river']
@@ -53,21 +53,27 @@ export default function SessionDetail({ navigate, params = {} }) {
     const isBluff      = r => r === 'bluff-success' || r === 'bluff-fail'
     const bluffSuccess = r => r === 'bluff-success'
     const wentShowdown = r => r === 'won' || r === 'lost' || r === 'chopped'
-    const normResult   = r => {
-      if (r === 'won' || r === 'bluff-success') return 'win'
-      if (r === 'chopped') return 'chop'
-      return 'loss'
-    }
 
-    const heroSeq = (actions, heroPos) =>
+    const stakeParts = (session.stakes || '').split('/').map(Number)
+    const bb         = stakeParts[1] || 0
+
+    const heroSeq = (actions, heroPos, opts) =>
       actions
         .filter(a => a.actor === heroPos)
-        .map(a => `${compoundLabel(actions, actions.indexOf(a))}${a.size ? `(${a.size})` : ''}`)
+        .map(a => {
+          const i  = actions.indexOf(a)
+          const sz = impliedSize(actions, i, opts)
+          return `${compoundLabel(actions, i)}${sz ? ` ${sz}` : ''}`
+        })
         .join(' ')
-    const villainSeq = (actions, heroPos) =>
+    const villainSeq = (actions, heroPos, opts) =>
       actions
         .filter(a => a.actor !== heroPos)
-        .map(a => `${a.actor}:${compoundLabel(actions, actions.indexOf(a))}${a.size ? `(${a.size})` : ''}`)
+        .map(a => {
+          const i  = actions.indexOf(a)
+          const sz = impliedSize(actions, i, opts)
+          return `${a.actor}:${compoundLabel(actions, i)}${sz ? ` ${sz}` : ''}`
+        })
         .join(' ')
 
     // HERO_LINE: summarise hero's action across all streets as a compact line
@@ -115,24 +121,25 @@ export default function SessionDetail({ navigate, params = {} }) {
       .map(h => h.id)
 
     const header = [
-      'SESSION_HAND_NUM',
-      'DATE', 'TIME', 'VENUE', 'STAKES',
-      'HERO_CARDS', 'VILLAIN_CARDS',
-      'POSITION', 'VILLAIN_POSITIONS', 'EFF_STACK', 'PLAYERS',
+      'ROOM', 'STAKES',
+      'HAND #',
+      'DATE', 'TIME',
+      'HERO', 'VILLAIN',
+      'HERO_POS', 'VILLAIN_POS', 'EFF_STACK', 'PLAYERS',
       'SEQ_PREFLOP',
       'FLOP_BOARD', 'BOARD_TEXTURE', 'SEQ_FLOP',
       'TURN_BOARD', 'SEQ_TURN',
       'RIVER_BOARD', 'SEQ_RIVER',
-      'RESULT', 'RESULT_NORMALIZED',
+      'RESULT',
+      'WINNINGS',
       'WIN', 'LOSS', 'CHOP',
-      'PNL',
       'BLUFF_ATTEMPT', 'BLUFF_SUCCESS',
       'WENT_TO_SHOWDOWN',
       'NOTES',
       'HERO_LINE',
       'HERO_PREFLOP', 'HERO_FLOP', 'HERO_TURN', 'HERO_RIVER',
       'VILLAIN_PREFLOP', 'VILLAIN_FLOP', 'VILLAIN_TURN', 'VILLAIN_RIVER',
-      'POT_TOTAL', 'MAIN_POT',
+      'POT_TOTAL', 'MAIN_POT', 'SIDE_POTS',
       'TELL_CATEGORY', 'TELL_FINDING', 'TELL_CONFIDENCE', 'TELL_OUTCOME',
     ]
 
@@ -146,39 +153,40 @@ export default function SessionDetail({ navigate, params = {} }) {
       const amt  = Number(h.amount) || 0
       const pos  = h.position      || ''
       const handNum = sortedHandIds.indexOf(h.id) + 1
-      const pnl  = handWon(r) ? amt : handLost(r) ? -amt : ''
+      const nz   = v => (v === 0 || v == null || v === '') ? '' : v
+      const pnl  = amt > 0 ? (handWon(r) ? amt : handLost(r) ? -amt : '') : ''
 
       rows.push([
+        q(session.venue  || ''),
+        q(session.stakes || ''),
         handNum,
         new Date(h.timestamp).toLocaleDateString([], { year: 'numeric', month: '2-digit', day: '2-digit' }),
         formatTime(h.timestamp),
-        session.venue  || '',
-        session.stakes || '',
         fmtCards(h.heroCards),
         fmtCards(h.villainCards),
         pos,
         (h.villainPositions || []).join(' '),
-        h.effStack,
+        nz(h.effStack),
         h.numPlayers,
-        q(formatStreetSeq(sa.preflop || [])),
-        fmtCards(bc.flop), boardTexture(bc.flop), q(formatStreetSeq(sa.flop  || [])),
-        fmtCard(bc.turn?.[0]),  q(formatStreetSeq(sa.turn  || [])),
-        fmtCard(bc.river?.[0]), q(formatStreetSeq(sa.river || [])),
+        q(formatStreetSeq(sa.preflop || [], pos, { isPreflop: true, bb })),
+        fmtCards(bc.flop), boardTexture(bc.flop), q(formatStreetSeq(sa.flop  || [], pos)),
+        fmtCard(bc.turn?.[0]),  q(formatStreetSeq(sa.turn  || [], pos)),
+        fmtCard(bc.river?.[0]), q(formatStreetSeq(sa.river || [], pos)),
         r,
-        normResult(r),
-        handWon(r)      ? 1 : 0,
-        handLost(r)     ? 1 : 0,
-        r === 'chopped' ? 1 : 0,
         pnl,
-        isBluff(r)      ? 1 : 0,
-        bluffSuccess(r) ? 1 : 0,
-        wentShowdown(r) ? 1 : 0,
+        r ? (handWon(r)      ? 1 : 0) : '',
+        r ? (handLost(r)     ? 1 : 0) : '',
+        r ? (r === 'chopped' ? 1 : 0) : '',
+        r ? (isBluff(r)      ? 1 : 0) : '',
+        isBluff(r) ? (bluffSuccess(r) ? 1 : 0) : '',
+        r ? (wentShowdown(r) ? 1 : 0) : '',
         q(h.notes),
         q(heroLine(sa, pos)),
-        ...STREETS.map(s => q(heroSeq(sa[s] || [], pos))),
-        ...STREETS.map(s => q(villainSeq(sa[s] || [], pos))),
-        h.potSize ?? '',
-        h.mainPot ?? h.potSize ?? '',
+        ...STREETS.map(s => q(heroSeq(sa[s] || [], pos, { isPreflop: s === 'preflop', bb }))),
+        ...STREETS.map(s => q(villainSeq(sa[s] || [], pos, { isPreflop: s === 'preflop', bb }))),
+        nz(h.potSize),
+        nz(h.mainPot ?? h.potSize),
+        q((h.sidePots || []).filter(p => p > 0).join(' | ')),
         lr.category   || '',
         q(lr.finding),
         lr.confidence || '',
@@ -329,10 +337,11 @@ function OverviewTab({ hands, handsWithRead, pnl, accuracy, resolvedTells, corre
   )
 }
 
-const OUTCOME_CYCLE = { correct: 'incorrect', incorrect: 'correct' }
+const OUTCOME_CYCLE = { correct: 'incorrect', incorrect: 'n/a', 'n/a': 'correct' }
 const OUTCOME_BADGE = {
   correct:   'bg-emerald-700/60 text-emerald-300',
   incorrect: 'bg-red-800/60 text-red-300',
+  'n/a':     'bg-gray-700/60 text-gray-300',
 }
 
 function HandsTab({ hands, deleteHand, updateHand }) {
@@ -434,7 +443,7 @@ function TellsTab({ tells, updateTell, deleteTell }) {
   }
 
   const cycleOutcome = (tell) => {
-    updateTell(tell.id, { outcome: tell.outcome === 'correct' ? 'incorrect' : 'correct' })
+    updateTell(tell.id, { outcome: OUTCOME_CYCLE[tell.outcome] || 'correct' })
   }
 
   return (

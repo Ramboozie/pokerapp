@@ -161,10 +161,29 @@ export function compoundLabel(actions, idx) {
   return a.type
 }
 
-export function formatStreetSeq(actions) {
+// Computes the chip amount associated with an action, including implied amounts
+// for `call` (matches last bet/raise/allin) and `check` by BB on preflop (= bb).
+export function impliedSize(actions, idx, { isPreflop, bb } = {}) {
+  const a = actions[idx]
+  if (!a) return null
+  if (a.size) return a.size
+  if (a.type === 'call') {
+    for (let i = idx - 1; i >= 0; i--) {
+      const p = actions[i]
+      if ((p.type === 'bet' || p.type === 'raise' || p.type === 'allin') && p.size) return p.size
+    }
+    return isPreflop && bb ? bb : null
+  }
+  if (a.type === 'check' && isPreflop && a.actor === 'BB' && bb) return bb
+  return null
+}
+
+export function formatStreetSeq(actions, heroPos, opts = {}) {
   if (!actions || !actions.length) return ''
   return actions.map((a, i) => {
-    const size = a.size ? `(${a.size})` : ''
-    return `${a.actor}:${compoundLabel(actions, i)}${size}`
+    const sz    = impliedSize(actions, i, opts)
+    const size  = sz ? ` ${sz}` : ''
+    const actor = heroPos && a.actor === heroPos ? `${a.actor}(Hero)` : a.actor
+    return `${actor}:${compoundLabel(actions, i)}${size}`
   }).join(' ')
 }

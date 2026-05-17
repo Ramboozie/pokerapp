@@ -11,37 +11,49 @@ const handLost     = r => r === 'lost' || r === 'bluff-fail' || r === 'folded'
 const isBluff      = r => r === 'bluff-success' || r === 'bluff-fail'
 const bluffSuccess = r => r === 'bluff-success'
 const wentShowdown = r => r === 'won' || r === 'lost' || r === 'chopped'
-const normResult   = r => {
-  if (r === 'won' || r === 'bluff-success') return 'win'
-  if (r === 'chopped') return 'chop'
-  return 'loss'
+
+const impliedSize = (actions, idx, { isPreflop, bb } = {}) => {
+  const a = actions[idx]
+  if (!a) return null
+  if (a.size) return a.size
+  if (a.type === 'call') {
+    for (let i = idx - 1; i >= 0; i--) {
+      const p = actions[i]
+      if ((p.type === 'bet' || p.type === 'raise' || p.type === 'allin') && p.size) return p.size
+    }
+    return isPreflop && bb ? bb : null
+  }
+  if (a.type === 'check' && isPreflop && a.actor === 'BB' && bb) return bb
+  return null
 }
 
-const heroSeq = (actions, heroPos) =>
+const labelFor = (actions, idx) => {
+  const a = actions[idx]
+  if (a.type === 'allin') return 'allin'
+  if (a.type === 'raise') {
+    const rc = actions.slice(0, idx + 1).filter(x => x.type === 'raise').length
+    return rc === 1 ? 'raise' : `${rc + 1}-bet`
+  }
+  return a.type
+}
+
+const heroSeq = (actions, heroPos, opts) =>
   actions
     .filter(a => a.actor === heroPos)
-    .map((a, _, arr) => {
-      const fullIdx = actions.indexOf(a)
-      const label = a.type === 'allin' ? 'allin' :
-        a.type === 'raise' ? (() => {
-          const rc = actions.slice(0, fullIdx + 1).filter(x => x.type === 'raise').length
-          return rc === 1 ? 'raise' : `${rc + 1}-bet`
-        })() : a.type
-      return `${label}${a.size ? `(${a.size})` : ''}`
+    .map(a => {
+      const i  = actions.indexOf(a)
+      const sz = impliedSize(actions, i, opts)
+      return `${labelFor(actions, i)}${sz ? ` ${sz}` : ''}`
     })
     .join(' ')
 
-const villainSeq = (actions, heroPos) =>
+const villainSeq = (actions, heroPos, opts) =>
   actions
     .filter(a => a.actor !== heroPos)
     .map(a => {
-      const fullIdx = actions.indexOf(a)
-      const label = a.type === 'allin' ? 'allin' :
-        a.type === 'raise' ? (() => {
-          const rc = actions.slice(0, fullIdx + 1).filter(x => x.type === 'raise').length
-          return rc === 1 ? 'raise' : `${rc + 1}-bet`
-        })() : a.type
-      return `${a.actor}:${label}${a.size ? `(${a.size})` : ''}`
+      const i  = actions.indexOf(a)
+      const sz = impliedSize(actions, i, opts)
+      return `${a.actor}:${labelFor(actions, i)}${sz ? ` ${sz}` : ''}`
     })
     .join(' ')
 
@@ -223,17 +235,69 @@ const hands = [
     potSize: 111, mainPot: 111, sidePots: [],
     liveRead: { category: 'betting', finding: 'BB flop check-raise + turn lead = strong two pair or set', confidence: 4, outcome: 'accurate' },
   },
+  // 3-way all-in creating a side pot
+  // SB short-stacked goes all-in; main pot capped at SB's contribution, side pot between hero and BB
+  {
+    timestamp: '2026-03-15T22:02:00.000Z',
+    position: 'BTN', villainPositions: ['SB', 'BB'],
+    effStack: 60, numPlayers: 3,
+    heroCards: [{rank:'A',suit:'h'},{rank:'A',suit:'c'}],
+    villainCards: [{rank:'K',suit:'s'},{rank:'K',suit:'c'}],
+    boardCards: { flop: [{rank:'Q',suit:'h'},{rank:'7',suit:'d'},{rank:'2',suit:'s'}], turn: [{rank:'4',suit:'c'}], river: [{rank:'9',suit:'h'}] },
+    streetActions: {
+      preflop: [{actor:'BTN',type:'raise',size:10},{actor:'SB',type:'call',size:null},{actor:'BB',type:'call',size:null}],
+      flop:    [{actor:'BB',type:'check'},{actor:'BTN',type:'bet',size:20},{actor:'SB',type:'allin',size:60},{actor:'BB',type:'call',size:null},{actor:'BTN',type:'call',size:null}],
+      turn:    [{actor:'BB',type:'check'},{actor:'BTN',type:'bet',size:80},{actor:'BB',type:'call',size:null}],
+      river:   [{actor:'BB',type:'check'},{actor:'BTN',type:'bet',size:110},{actor:'BB',type:'allin',size:110}],
+    },
+    result: 'won', amount: 560,
+    notes: 'AA held vs SB short shove and BB cooler — won main + side pot',
+    potSize: 560, mainPot: 180, sidePots: [380],
+    liveRead: { category: 'sizing', finding: 'BB flat 3-way after SB shove = strong but not nuts', confidence: 4, outcome: 'correct' },
+  },
+  // Hand with no effective stack entered (left blank in CSV)
+  {
+    timestamp: '2026-03-15T22:25:00.000Z',
+    position: 'CO', villainPositions: ['BB'],
+    effStack: 0, numPlayers: 2,
+    heroCards: [{rank:'T',suit:'s'},{rank:'T',suit:'h'}],
+    villainCards: [],
+    boardCards: { flop: [{rank:'8',suit:'c'},{rank:'5',suit:'d'},{rank:'2',suit:'h'}], turn: [{rank:'4',suit:'s'}], river: [{rank:'J',suit:'c'}] },
+    streetActions: {
+      preflop: [{actor:'CO',type:'raise',size:6},{actor:'BB',type:'call',size:null}],
+      flop:    [{actor:'BB',type:'check'},{actor:'CO',type:'bet',size:8},{actor:'BB',type:'call',size:null}],
+      turn:    [{actor:'BB',type:'check'},{actor:'CO',type:'bet',size:18},{actor:'BB',type:'fold',size:null}],
+      river:   [],
+    },
+    result: 'won', amount: 28,
+    notes: 'Forgot to log effective stack',
+    potSize: 28, mainPot: 28, sidePots: [],
+    liveRead: null,
+  },
+  // Hand with blank winnings + blank pot (minimal entry)
+  {
+    timestamp: '2026-03-15T22:40:00.000Z',
+    position: 'UTG', villainPositions: ['BB'],
+    effStack: 0, numPlayers: 2,
+    heroCards: [{rank:'A',suit:'d'},{rank:'Q',suit:'s'}],
+    villainCards: [],
+    boardCards: { flop: [], turn: [], river: [] },
+    streetActions: { preflop: [], flop: [], turn: [], river: [] },
+    result: 'folded', amount: 0,
+    notes: 'Quick note only — did not log actions',
+    potSize: 0, mainPot: 0, sidePots: [],
+    liveRead: null,
+  },
 ]
 
-function formatStreetSeq(actions) {
+function formatStreetSeq(actions, heroPos, opts = {}) {
   if (!actions || !actions.length) return ''
   return actions.map((a, i) => {
-    const label = a.type === 'allin' ? 'allin' :
-      a.type === 'raise' ? (() => {
-        const rc = actions.slice(0, i + 1).filter(x => x.type === 'raise').length
-        return rc === 1 ? 'raise' : `${rc + 1}-bet`
-      })() : a.type
-    return `${a.actor}:${label}${a.size ? `(${a.size})` : ''}`
+    const label = labelFor(actions, i)
+    const sz    = impliedSize(actions, i, opts)
+    const size  = sz ? ` ${sz}` : ''
+    const actor = heroPos && a.actor === heroPos ? `${a.actor}(Hero)` : a.actor
+    return `${actor}:${label}${size}`
   }).join(' ')
 }
 
@@ -276,24 +340,25 @@ function boardTexture(flop) {
 }
 
 const header = [
-  'SESSION_HAND_NUM',
-  'DATE','TIME','VENUE','STAKES',
-  'HERO_CARDS','VILLAIN_CARDS',
-  'POSITION','VILLAIN_POSITIONS','EFF_STACK','PLAYERS',
+  'ROOM','STAKES',
+  'HAND #',
+  'DATE','TIME',
+  'HERO','VILLAIN',
+  'HERO_POS','VILLAIN_POS','EFF_STACK','PLAYERS',
   'SEQ_PREFLOP',
   'FLOP_BOARD','BOARD_TEXTURE','SEQ_FLOP',
   'TURN_BOARD','SEQ_TURN',
   'RIVER_BOARD','SEQ_RIVER',
-  'RESULT','RESULT_NORMALIZED',
+  'RESULT',
+  'WINNINGS',
   'WIN','LOSS','CHOP',
-  'PNL',
   'BLUFF_ATTEMPT','BLUFF_SUCCESS',
   'WENT_TO_SHOWDOWN',
   'NOTES',
   'HERO_LINE',
   'HERO_PREFLOP','HERO_FLOP','HERO_TURN','HERO_RIVER',
   'VILLAIN_PREFLOP','VILLAIN_FLOP','VILLAIN_TURN','VILLAIN_RIVER',
-  'POT_TOTAL','MAIN_POT',
+  'POT_TOTAL','MAIN_POT','SIDE_POTS',
   'TELL_CATEGORY','TELL_FINDING','TELL_CONFIDENCE','TELL_OUTCOME',
 ]
 
@@ -304,6 +369,9 @@ const sortedHandIds = [...hands]
 
 const rows = [header]
 
+const stakeParts = (session.stakes || '').split('/').map(Number)
+const bb         = stakeParts[1] || 0
+
 hands.forEach((h) => {
   const sa  = h.streetActions || {}
   const lr  = h.liveRead      || {}
@@ -312,39 +380,40 @@ hands.forEach((h) => {
   const amt = Number(h.amount) || 0
   const pos = h.position      || ''
   const handNum = sortedHandIds.indexOf(h.timestamp) + 1
-  const pnl = handWon(r) ? amt : handLost(r) ? -amt : ''
+  const nz = v => (v === 0 || v == null || v === '') ? '' : v
+  const pnl = amt > 0 ? (handWon(r) ? amt : handLost(r) ? -amt : '') : ''
 
   rows.push([
+    q(session.venue),
+    q(session.stakes),
     handNum,
     new Date(h.timestamp).toLocaleDateString('en-US', { year:'numeric', month:'2-digit', day:'2-digit' }),
     new Date(h.timestamp).toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' }),
-    session.venue,
-    session.stakes,
     fmtCards(h.heroCards),
     fmtCards(h.villainCards),
     pos,
     (h.villainPositions || []).join(' '),
-    h.effStack,
+    nz(h.effStack),
     h.numPlayers,
-    q(formatStreetSeq(sa.preflop || [])),
-    fmtCards(bc.flop), boardTexture(bc.flop), q(formatStreetSeq(sa.flop || [])),
-    fmtCard(bc.turn?.[0]),  q(formatStreetSeq(sa.turn  || [])),
-    fmtCard(bc.river?.[0]), q(formatStreetSeq(sa.river || [])),
+    q(formatStreetSeq(sa.preflop || [], pos, { isPreflop: true, bb })),
+    fmtCards(bc.flop), boardTexture(bc.flop), q(formatStreetSeq(sa.flop || [], pos)),
+    fmtCard(bc.turn?.[0]),  q(formatStreetSeq(sa.turn  || [], pos)),
+    fmtCard(bc.river?.[0]), q(formatStreetSeq(sa.river || [], pos)),
     r,
-    normResult(r),
-    handWon(r)      ? 1 : 0,
-    handLost(r)     ? 1 : 0,
-    r === 'chopped' ? 1 : 0,
     pnl,
-    isBluff(r)      ? 1 : 0,
-    bluffSuccess(r) ? 1 : 0,
-    wentShowdown(r) ? 1 : 0,
+    r ? (handWon(r)      ? 1 : 0) : '',
+    r ? (handLost(r)     ? 1 : 0) : '',
+    r ? (r === 'chopped' ? 1 : 0) : '',
+    r ? (isBluff(r)      ? 1 : 0) : '',
+    isBluff(r) ? (bluffSuccess(r) ? 1 : 0) : '',
+    r ? (wentShowdown(r) ? 1 : 0) : '',
     q(h.notes),
     q(heroLine(sa, pos)),
-    ...STREETS.map(s => q(heroSeq(sa[s] || [], pos))),
-    ...STREETS.map(s => q(villainSeq(sa[s] || [], pos))),
-    h.potSize ?? '',
-    h.mainPot ?? h.potSize ?? '',
+    ...STREETS.map(s => q(heroSeq(sa[s] || [], pos, { isPreflop: s === 'preflop', bb }))),
+    ...STREETS.map(s => q(villainSeq(sa[s] || [], pos, { isPreflop: s === 'preflop', bb }))),
+    nz(h.potSize),
+    nz(h.mainPot ?? h.potSize),
+    q((h.sidePots || []).filter(p => p > 0).join(' | ')),
     lr.category   || '',
     q(lr.finding),
     lr.confidence || '',

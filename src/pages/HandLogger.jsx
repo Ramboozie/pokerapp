@@ -8,6 +8,7 @@ import { getStreetState, compoundLabel, computePot, computePots } from '../utils
 const OUTCOMES = [
   { id: 'correct',   label: 'Correct',   cls: 'bg-emerald-700 text-emerald-200 border-emerald-600' },
   { id: 'incorrect', label: 'Incorrect', cls: 'bg-red-800 text-red-200 border-red-700'             },
+  { id: 'n/a',       label: 'N/A',       cls: 'bg-gray-700 text-gray-200 border-gray-600'          },
 ]
 
 const STREETS = [
@@ -34,8 +35,11 @@ export default function HandLogger({ navigate }) {
   const { logHand, activeSession, getSessionHands, getHandsWithTells, sessionPnL } = usePoker()
 
   const [position, setPosition]     = useState('')
-  const [effStack, setEffStack]     = useState('')
   const [numPlayers, setNumPlayers] = useState(2)
+  const [effStacks, setEffStacks]   = useState({})        // { POS: amount }
+  const [effStep, setEffStep]       = useState('select')  // 'select' | 'enter' | 'ask' | 'done'
+  const [effPlayer, setEffPlayer]   = useState('')
+  const [effAmount, setEffAmount]   = useState('')
   const [result, setResult]         = useState('')
   const [notes, setNotes]           = useState('')
 
@@ -128,23 +132,54 @@ export default function HandLogger({ navigate }) {
 
   const toggleVillainPosition = (pos) => {
     if (positionsLocked) return
-    setVillainPositions(prev =>
-      prev.includes(pos) ? prev.filter(p => p !== pos)
-        : prev.length < numPlayers - 1 ? [...prev, pos] : prev
-    )
+    setVillainPositions(prev => {
+      if (prev.includes(pos)) {
+        setEffStacks(es => { const n = { ...es }; delete n[pos]; return n })
+        return prev.filter(p => p !== pos)
+      }
+      return prev.length < numPlayers - 1 ? [...prev, pos] : prev
+    })
+    setEffStep('select')
   }
 
   const changeNumPlayers = (delta) => {
     const next = Math.max(2, Math.min(5, numPlayers + delta))
     setNumPlayers(next)
     setPositionsLocked(false)
-    setVillainPositions(prev => prev.slice(0, next - 1))
+    setVillainPositions(prev => {
+      const kept = prev.slice(0, next - 1)
+      setEffStacks(es => {
+        const valid = new Set([position, ...kept])
+        return Object.fromEntries(Object.entries(es).filter(([k]) => valid.has(k)))
+      })
+      return kept
+    })
+    setEffStep('select')
     setStreetActions(BLANK_STREETS)
     setBoardCards({ flop: [], turn: [], river: [] })
     setPickingBoardRank(null)
     setActiveStreet('preflop')
     setAllInPlayers({})
     clearPending()
+  }
+
+  const selectEffPlayer  = (pos) => { setEffPlayer(pos); setEffAmount(String(effStacks[pos] || '')); setEffStep('enter') }
+  const saveEffStack     = () => {
+    const amt = Number(effAmount) || 0
+    if (!effPlayer || amt <= 0) return
+    const next = { ...effStacks, [effPlayer]: amt }
+    setEffStacks(next)
+    setEffPlayer(''); setEffAmount('')
+    const total = [position, ...villainPositions].filter(Boolean).length
+    setEffStep(Object.keys(next).length >= total ? 'done' : 'ask')
+  }
+  const removeEffStack   = (pos) => {
+    setEffStacks(es => { const n = { ...es }; delete n[pos]; return n })
+    setEffStep('select')
+  }
+  const answerAnother    = (yes) => {
+    if (yes) setEffStep('select')
+    else setEffStep('done')
   }
 
   const lockPositions = () => {
@@ -170,8 +205,8 @@ export default function HandLogger({ navigate }) {
     const actor = streetState.currentActor
     if (type === 'bet' || type === 'raise' || type === 'allin') {
       setPendingActor(actor); setPendingType(type)
-      if (type === 'allin' && effStack) {
-        setPendingSize(String(effStack))
+      if (type === 'allin' && effStacks[actor]) {
+        setPendingSize(String(effStacks[actor]))
       }
       setAwaitingSize(true)
     } else {
@@ -228,7 +263,8 @@ export default function HandLogger({ navigate }) {
   const handlePresetSelect   = (p)   => { setSelectedPreset(p); setDescription(p) }
 
   const resetForm = () => {
-    setPosition(''); setEffStack(''); setNumPlayers(2)
+    setPosition(''); setNumPlayers(2)
+    setEffStacks({}); setEffStep('select'); setEffPlayer(''); setEffAmount('')
     setResult(''); setNotes('')
     setVillainPositions([]); setPositionsLocked(false)
     setStreetActions(BLANK_STREETS); setActiveStreet('preflop')
@@ -245,8 +281,10 @@ export default function HandLogger({ navigate }) {
     const liveRead = (showTell && category && description.trim())
       ? { category, finding: description, confidence, outcome }
       : null
+    const effStackValues = Object.values(effStacks).filter(v => v > 0)
+    const minEffStack = effStackValues.length ? Math.min(...effStackValues) : 0
     logHand({
-      position, heroStack: 0, effStack: Number(effStack) || 0,
+      position, heroStack: 0, effStack: minEffStack, effStacks,
       numPlayers, villainPositions,
       potSize: potBreakdown.total,
       mainPot: potBreakdown.main,
@@ -297,6 +335,11 @@ export default function HandLogger({ navigate }) {
               <button key={p} onClick={() => {
                 setPosition(p)
                 setVillainPositions(v => v.filter(x => x !== p))
+                setEffStacks(es => {
+                  const valid = new Set([p, ...villainPositions.filter(x => x !== p)])
+                  return Object.fromEntries(Object.entries(es).filter(([k]) => valid.has(k)))
+                })
+                setEffStep('select')
                 setPositionsLocked(false)
                 setStreetActions(BLANK_STREETS)
               }}
@@ -308,18 +351,13 @@ export default function HandLogger({ navigate }) {
           </div>
         </Field>
 
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Eff. Stack ($)">
-            <NumberInput value={effStack} onChange={setEffStack} placeholder="e.g. 300" />
-          </Field>
-          <Field label="Players in Hand">
-            <div className="flex items-center gap-3 bg-gray-800 border border-gray-700 rounded-xl px-3 py-3">
-              <button onClick={() => changeNumPlayers(-1)} className="text-gray-400 active:text-white"><Minus size={16} /></button>
-              <span className="flex-1 text-center text-white font-semibold">{numPlayers}</span>
-              <button onClick={() => changeNumPlayers(+1)} className="text-gray-400 active:text-white"><Plus size={16} /></button>
-            </div>
-          </Field>
-        </div>
+        <Field label="Players in Hand">
+          <div className="flex items-center gap-3 bg-gray-800 border border-gray-700 rounded-xl px-3 py-3">
+            <button onClick={() => changeNumPlayers(-1)} className="text-gray-400 active:text-white"><Minus size={16} /></button>
+            <span className="flex-1 text-center text-white font-semibold">{numPlayers}</span>
+            <button onClick={() => changeNumPlayers(+1)} className="text-gray-400 active:text-white"><Plus size={16} /></button>
+          </div>
+        </Field>
 
         <Field label={`Villain Position${numPlayers > 2 ? 's' : ''} — ${villainPositions.length} of ${numPlayers - 1} selected`}>
           <div className="flex flex-wrap gap-2">
@@ -342,6 +380,92 @@ export default function HandLogger({ navigate }) {
             })}
           </div>
         </Field>
+
+        {(() => {
+          const allPlayersList = [position, ...villainPositions].filter(Boolean)
+          const remaining      = allPlayersList.filter(p => !(p in effStacks))
+          const entered        = Object.entries(effStacks)
+          const entriesCount   = entered.length
+          const totalPlayers   = allPlayersList.length
+          if (totalPlayers < 2) return null
+          return (
+            <Field label={`Effective Stack(s) — ${entriesCount} of ${totalPlayers}`}>
+              <div className="bg-gray-900 border border-gray-700 rounded-2xl p-3 space-y-3">
+                {entered.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {entered.map(([pos, amt]) => (
+                      <span key={pos}
+                        className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg border ${POSITION_COLORS[pos] || 'bg-gray-800 border-gray-700 text-gray-300'}`}>
+                        {pos === position ? 'Hero' : ''}{pos === position ? ' ' : ''}{pos} · ${amt}
+                        <button onClick={() => removeEffStack(pos)} className="ml-0.5 opacity-70 active:opacity-100"><X size={11} /></button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {effStep === 'select' && remaining.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-gray-500">Select a player</p>
+                    <div className="flex gap-2">
+                      {remaining.map(p => (
+                        <button key={p} onClick={() => selectEffPlayer(p)}
+                          className={`flex-1 min-w-0 px-2 py-2 rounded-xl border text-sm font-semibold active:opacity-70 ${POSITION_COLORS[p] || 'bg-gray-800 border-gray-700 text-gray-300'}`}>
+                          {p === position ? `Hero ${p}` : p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {effStep === 'enter' && effPlayer && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-gray-500">
+                      Stack for <span className="text-white font-semibold">{effPlayer === position ? `Hero ${effPlayer}` : effPlayer}</span>
+                    </p>
+                    <div className="flex gap-2">
+                      <input type="number" inputMode="numeric" value={effAmount}
+                        onChange={e => setEffAmount(e.target.value)}
+                        placeholder="e.g. 300" autoFocus
+                        className="flex-1 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2.5 text-white text-sm placeholder-gray-600 focus:outline-none focus:border-emerald-600" />
+                      <button onClick={saveEffStack}
+                        disabled={!(Number(effAmount) > 0)}
+                        className="px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 text-white active:bg-emerald-700 disabled:opacity-40">
+                        Save
+                      </button>
+                      <button onClick={() => { setEffPlayer(''); setEffAmount(''); setEffStep('select') }}
+                        className="px-3 py-2.5 rounded-xl text-sm font-semibold bg-gray-800 border border-gray-700 text-gray-300">
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {effStep === 'ask' && remaining.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-gray-400">Enter another effective stack?</p>
+                    <div className="flex gap-2">
+                      <button onClick={() => answerAnother(true)}
+                        className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 active:bg-emerald-600/30">
+                        Yes
+                      </button>
+                      <button onClick={() => answerAnother(false)}
+                        className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-gray-800 border border-gray-700 text-gray-300 active:bg-gray-700">
+                        No
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {effStep === 'done' && remaining.length > 0 && (
+                  <button onClick={() => setEffStep('select')}
+                    className="w-full py-2 rounded-xl text-xs font-semibold bg-gray-800 border border-gray-700 text-gray-400 active:bg-gray-700">
+                    + Add another
+                  </button>
+                )}
+              </div>
+            </Field>
+          )
+        })()}
 
         {!positionsLocked ? (
           <button onClick={lockPositions} disabled={!canLock}
