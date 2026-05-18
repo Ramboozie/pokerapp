@@ -1,6 +1,7 @@
-import { ChevronRight, Trash2, Download, Upload } from 'lucide-react'
+import { ChevronRight, Trash2, Download, Upload, FileSpreadsheet } from 'lucide-react'
 import { useRef } from 'react'
 import { usePoker } from '../store/PokerContext.jsx'
+import { CSV_HEADER, buildSessionRows, downloadCSV } from '../utils/csvExport.js'
 
 const STORAGE_KEY = 'poker-notes-v1'
 
@@ -18,6 +19,17 @@ function formatDuration(startedAt, endedAt) {
 export default function History({ navigate }) {
   const { sessions, getSessionHands, sessionPnL, deleteSession, activeSessionId } = usePoker()
   const restoreRef = useRef(null)
+
+  const handleExportAllCSV = () => {
+    const sorted = [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt))
+    const rows = [CSV_HEADER]
+    sorted.forEach(s => {
+      const sessionHands = getSessionHands(s.id)
+      rows.push(...buildSessionRows(s, sessionHands))
+    })
+    const stamp = new Date().toISOString().slice(0, 10)
+    downloadCSV(rows, `poker-notes-all-sessions-${stamp}.csv`)
+  }
 
   const handleBackup = () => {
     const data = localStorage.getItem(STORAGE_KEY) || '{}'
@@ -57,9 +69,14 @@ export default function History({ navigate }) {
 
   return (
     <div className="px-4 pt-8 pb-4">
-      <div className="flex items-center justify-between mb-5">
+      <div className="mb-5 space-y-3">
         <h1 className="text-xl font-bold text-white">Session History</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button onClick={handleExportAllCSV} disabled={sessions.length === 0}
+            className="flex items-center gap-1.5 bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 text-xs font-medium px-3 py-2 rounded-xl active:bg-emerald-600/30 disabled:opacity-40 disabled:bg-gray-800 disabled:border-gray-700 disabled:text-gray-600">
+            <FileSpreadsheet size={13} />
+            Export CSV
+          </button>
           <button onClick={handleBackup}
             className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
             <Download size={13} />
