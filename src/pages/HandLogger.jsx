@@ -794,6 +794,7 @@ export default function HandLogger({ navigate }) {
               <label className="block text-sm font-medium text-gray-400 mb-2">Description</label>
               <textarea value={description} onChange={e => setDescription(e.target.value)}
                 placeholder="Describe the tell..." rows={2}
+                maxLength={500}
                 className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 text-sm focus:outline-none focus:border-blue-500 resize-none"
               />
             </div>
@@ -850,19 +851,16 @@ export default function HandLogger({ navigate }) {
           <textarea value={notes} onChange={e => setNotes(e.target.value)}
             placeholder="Reads, decision rationale, mistakes..."
             rows={2}
+            maxLength={5000}
             className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 text-sm focus:outline-none focus:border-emerald-600 resize-none"
           />
         </Field>
       </div>
 
-      <div className="mt-6 flex gap-3">
-        <button onClick={() => handleSave(true)} disabled={!canSave}
-          className="flex-1 bg-gray-800 disabled:opacity-40 border border-gray-700 text-white font-semibold py-3.5 rounded-2xl">
-          Save + Next
-        </button>
+      <div className="mt-6">
         <button onClick={() => handleSave(false)} disabled={!canSave}
-          className="flex-1 bg-emerald-600 disabled:bg-gray-700 disabled:text-gray-500 text-white font-semibold py-3.5 rounded-2xl">
-          Save
+          className="w-full bg-emerald-600 disabled:bg-gray-700 disabled:text-gray-500 text-white font-semibold py-3.5 rounded-2xl">
+          Save Hand
         </button>
       </div>
 

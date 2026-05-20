@@ -4,7 +4,7 @@ import { compoundLabel, formatStreetSeq, impliedSize } from './pokerUtils.js'
 const STREETS = ['preflop', 'flop', 'turn', 'river']
 
 export const CSV_HEADER = [
-  'ROOM', 'STAKES',
+  'ROOM', 'STAKES', 'SESSION_NOTES', 'SESSION_END_NOTES',
   'HAND #',
   'DATE', 'TIME',
   'HERO', 'VILLAIN',
@@ -107,8 +107,10 @@ export function buildSessionRows(session, hands) {
     const pnl = amt > 0 ? (handWon(r) ? amt : handLost(r) ? -amt : '') : ''
 
     return [
-      q(session.venue  || ''),
-      q(session.stakes || ''),
+      q(session.venue    || ''),
+      q(session.stakes   || ''),
+      q(session.notes    || ''),
+      q(session.endNotes || ''),
       handNum,
       new Date(h.timestamp).toLocaleDateString([], { year: 'numeric', month: '2-digit', day: '2-digit' }),
       formatTime(h.timestamp),

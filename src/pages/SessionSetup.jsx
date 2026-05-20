@@ -45,6 +45,7 @@ export default function SessionSetup({ navigate }) {
               value={customStakes}
               onChange={e => setCustomStakes(e.target.value)}
               placeholder="e.g. 3/6, 50/100"
+              maxLength={20}
               className="mt-2 w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 focus:outline-none focus:border-emerald-600"
             />
           )}
@@ -56,6 +57,7 @@ export default function SessionSetup({ navigate }) {
             value={venue}
             onChange={e => setVenue(e.target.value)}
             placeholder="e.g. Bellagio, Home game"
+            maxLength={100}
             className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 focus:outline-none focus:border-emerald-600"
           />
         </Field>
@@ -66,6 +68,7 @@ export default function SessionSetup({ navigate }) {
             onChange={e => setNotes(e.target.value)}
             placeholder="Table lineup, game feel, goals..."
             rows={3}
+            maxLength={500}
             className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 focus:outline-none focus:border-emerald-600 resize-none"
           />
         </Field>

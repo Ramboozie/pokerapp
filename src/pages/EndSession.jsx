@@ -11,6 +11,7 @@ function formatDuration(startedAt) {
 export default function EndSession({ navigate }) {
   const { activeSession, endSession, getSessionHands } = usePoker()
   const [sessionResult, setSessionResult] = useState('')
+  const [endNotes, setEndNotes] = useState('')
 
   useEffect(() => {
     if (!activeSession) navigate('dashboard')
@@ -23,7 +24,10 @@ export default function EndSession({ navigate }) {
   const hasResult = sessionResult !== ''
 
   const handleEnd = () => {
-    const resultData = hasResult ? { sessionNet: net } : {}
+    const resultData = {
+      ...(hasResult ? { sessionNet: net } : {}),
+      ...(endNotes.trim() ? { endNotes: endNotes.trim() } : {}),
+    }
     endSession(resultData)
   }
 
@@ -74,6 +78,21 @@ export default function EndSession({ navigate }) {
                 {net > 0 ? '+' : ''}${net}
               </span>
             </div>
+          )}
+        </div>
+
+        <div className="space-y-3">
+          <p className="text-sm font-medium text-gray-400">Session End Notes (optional)</p>
+          <textarea
+            value={endNotes}
+            onChange={e => setEndNotes(e.target.value)}
+            placeholder="Key takeaways, mistakes, table notes..."
+            rows={3}
+            maxLength={5000}
+            className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm placeholder-gray-600 focus:outline-none focus:border-emerald-600 resize-none"
+          />
+          {endNotes.length > 4500 && (
+            <p className="text-gray-600 text-xs text-right">{endNotes.length}/5000</p>
           )}
         </div>
 

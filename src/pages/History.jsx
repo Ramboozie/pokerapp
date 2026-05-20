@@ -1,5 +1,5 @@
 import { ChevronRight, Trash2, Download, Upload, FileSpreadsheet } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { CSV_HEADER, buildSessionRows, downloadCSV } from '../utils/csvExport.js'
 
@@ -19,6 +19,8 @@ function formatDuration(startedAt, endedAt) {
 export default function History({ navigate }) {
   const { sessions, getSessionHands, sessionPnL, deleteSession, activeSessionId } = usePoker()
   const restoreRef = useRef(null)
+  const [confirmingSessionId, setConfirmingSessionId] = useState(null)
+  const [confirmingBackup, setConfirmingBackup] = useState(false)
 
   const handleExportAllCSV = () => {
     const sorted = [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt))
@@ -77,11 +79,19 @@ export default function History({ navigate }) {
             <FileSpreadsheet size={13} />
             Export CSV
           </button>
-          <button onClick={handleBackup}
-            className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
-            <Download size={13} />
-            Backup
-          </button>
+          {confirmingBackup ? (
+            <div className="flex items-center gap-2 bg-gray-800 border border-gray-700 px-3 py-2 rounded-xl">
+              <span className="text-gray-400 text-xs">Back up all sessions?</span>
+              <button onClick={() => { handleBackup(); setConfirmingBackup(false) }} className="text-emerald-400 text-xs font-semibold px-1 active:text-emerald-300">Yes</button>
+              <button onClick={() => setConfirmingBackup(false)} className="text-gray-400 text-xs font-semibold px-1 active:text-gray-300">No</button>
+            </div>
+          ) : (
+            <button onClick={() => setConfirmingBackup(true)}
+              className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
+              <Download size={13} />
+              Backup
+            </button>
+          )}
           <button onClick={() => restoreRef.current?.click()}
             className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
             <Upload size={13} />
@@ -154,17 +164,27 @@ export default function History({ navigate }) {
 
               {!isActive && (
                 <div className="border-t border-gray-800 px-4 py-2 flex justify-end">
-                  <button
-                    onClick={() => {
-                      if (confirm('Delete this session and all its data?')) {
-                        deleteSession(s.id)
-                      }
-                    }}
-                    className="flex items-center gap-1.5 text-red-500/70 text-xs py-1 active:text-red-400"
-                  >
-                    <Trash2 size={13} />
-                    Delete
-                  </button>
+                  {confirmingSessionId === s.id ? (
+                    <div className="flex items-center gap-3">
+                      <span className="text-gray-400 text-xs">Delete session?</span>
+                      <button
+                        onClick={() => { deleteSession(s.id); setConfirmingSessionId(null) }}
+                        className="text-red-400 text-xs font-semibold px-1 active:text-red-300"
+                      >Yes</button>
+                      <button
+                        onClick={() => setConfirmingSessionId(null)}
+                        className="text-gray-400 text-xs font-semibold px-1 active:text-gray-300"
+                      >No</button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmingSessionId(s.id)}
+                      className="flex items-center gap-1.5 text-red-500/70 text-xs py-1 active:text-red-400"
+                    >
+                      <Trash2 size={13} />
+                      Delete
+                    </button>
+                  )}
                 </div>
               )}
             </div>
