@@ -1,8 +1,55 @@
 export const PREFLOP_ORDER  = ['UTG', 'UTG+1', 'MP', 'HJ', 'CO', 'BTN', 'SB', 'BB']
 export const POSTFLOP_ORDER = ['SB', 'BB', 'UTG', 'UTG+1', 'MP', 'HJ', 'CO', 'BTN']
 
-export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = new Set()) {
-  const fullOrder = isPreflop ? PREFLOP_ORDER : POSTFLOP_ORDER
+// Parse a stakes string like "2/5", "2/5/10", or ".25/.50".
+// Returns { sb, bb, straddle } where straddle is 0 if not present.
+export function parseStakes(stakesStr = '') {
+  const parts = stakesStr.split('/').map(s => Number(s) || 0)
+  return {
+    sb:       parts[0] || 0,
+    bb:       parts[1] || 0,
+    straddle: parts[2] || 0,
+  }
+}
+
+// Default straddle position: UTG (the seat directly after BB).
+// Returns the straddle actor only if both straddle > 0 AND that actor is in the player set.
+export function getStraddleActor(allPlayers, straddle, position = 'UTG') {
+  if (!straddle || !allPlayers?.includes(position)) return null
+  return position
+}
+
+// Preflop action order, accounting for a straddle (which acts last like BB).
+export function getPreflopOrder(straddleActor) {
+  if (!straddleActor) return PREFLOP_ORDER
+  const idx = PREFLOP_ORDER.indexOf(straddleActor)
+  if (idx === -1) return PREFLOP_ORDER
+  return [
+    ...PREFLOP_ORDER.slice(idx + 1),
+    ...PREFLOP_ORDER.slice(0, idx),
+    straddleActor,
+  ]
+}
+
+// The actor with the largest blind/straddle posted — they get the "option" preflop
+// (check/raise instead of call/raise) when no one has raised.
+export function getLastBlindActor(allPlayers, straddleActor) {
+  if (straddleActor && allPlayers.includes(straddleActor)) return straddleActor
+  if (allPlayers.includes('BB')) return 'BB'
+  return null
+}
+
+// How much each blind actor already has in the pot.
+export function getBlindCommitted(actor, { sb = 0, bb = 0, straddle = 0, straddleActor = null } = {}) {
+  if (actor === 'SB') return sb
+  if (actor === 'BB') return bb
+  if (actor === straddleActor) return straddle
+  return 0
+}
+
+export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = new Set(), opts = {}) {
+  const { straddleActor = null } = opts
+  const fullOrder = isPreflop ? getPreflopOrder(straddleActor) : POSTFLOP_ORDER
   const order = fullOrder.filter(p => allPlayers.includes(p))
 
   const foldedThisStreet = new Set(actions.filter(a => a.type === 'fold').map(a => a.actor))
@@ -24,8 +71,9 @@ export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = n
     const acted = new Set(actions.filter(a => a.type === 'check' || a.type === 'call').map(a => a.actor))
     const nextPlayer = activePlayers.find(p => !acted.has(p))
     if (!nextPlayer) return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
+    const lastBlindActor = getLastBlindActor(allPlayers, straddleActor)
     const availableActions = isPreflop
-      ? (nextPlayer === 'BB' ? ['check', 'raise'] : ['call', 'raise'])
+      ? (nextPlayer === lastBlindActor ? ['check', 'raise'] : ['call', 'raise'])
       : ['check', 'bet']
     return { currentActor: nextPlayer, availableActions, isComplete: false, foldedPlayers }
   }
@@ -45,11 +93,13 @@ export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = n
   return { currentActor: nextPlayer, availableActions, isComplete: false, foldedPlayers }
 }
 
-export function computePot(streetActions, sb = 0, bb = 0) {
-  let total = sb + bb
-  let lastAgg = bb
+export function computePot(streetActions, sb = 0, bb = 0, straddle = 0, straddleActor = null) {
+  let total = sb + bb + (straddleActor ? straddle : 0)
+  // Initial cost-to-call preflop is the straddle if posted, else BB.
+  let lastAgg = (straddleActor && straddle) ? straddle : bb
+  const blindCtx = { sb, bb, straddle, straddleActor }
   ;(streetActions.preflop || []).forEach(a => {
-    const alreadyIn = a.actor === 'BB' ? bb : a.actor === 'SB' ? sb : 0
+    const alreadyIn = getBlindCommitted(a.actor, blindCtx)
     if (a.type === 'bet' || a.type === 'raise') {
       total += (a.size || 0) - alreadyIn; lastAgg = a.size || 0
     } else if (a.type === 'call') {
@@ -69,18 +119,20 @@ export function computePot(streetActions, sb = 0, bb = 0) {
   return total
 }
 
-export function computePots(streetActions, sb = 0, bb = 0, allInPlayers = {}) {
+export function computePots(streetActions, sb = 0, bb = 0, allInPlayers = {}, straddle = 0, straddleActor = null) {
   // Build each player's total committed chips
   const committed = {}
   const addCommit = (actor, amount) => { committed[actor] = (committed[actor] || 0) + amount }
 
   // Seed blinds
-  if (sb > 0) { const sbActor = Object.keys(allInPlayers).find(a => a === 'SB') || 'SB'; addCommit(sbActor, sb) }
-  if (bb > 0) { const bbActor = Object.keys(allInPlayers).find(a => a === 'BB') || 'BB'; addCommit(bbActor, bb) }
+  if (sb > 0)                       addCommit('SB', sb)
+  if (bb > 0)                       addCommit('BB', bb)
+  if (straddleActor && straddle > 0) addCommit(straddleActor, straddle)
 
-  let lastAgg = bb
+  const blindCtx = { sb, bb, straddle, straddleActor }
+  let lastAgg = (straddleActor && straddle) ? straddle : bb
   ;(streetActions.preflop || []).forEach(a => {
-    const alreadyIn = a.actor === 'BB' ? bb : a.actor === 'SB' ? sb : 0
+    const alreadyIn = getBlindCommitted(a.actor, blindCtx)
     if (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') {
       const net = (a.size || 0) - alreadyIn; addCommit(a.actor, net); lastAgg = a.size || 0
     } else if (a.type === 'call') {
@@ -99,7 +151,10 @@ export function computePots(streetActions, sb = 0, bb = 0, allInPlayers = {}) {
   })
 
   const players = Object.keys(committed)
-  if (!players.length) return { main: sb + bb, sides: [], total: sb + bb }
+  if (!players.length) {
+    const seed = sb + bb + (straddleActor ? straddle : 0)
+    return { main: seed, sides: [], total: seed }
+  }
 
   // All-in levels sorted ascending
   const allInAmounts = Object.entries(allInPlayers)
@@ -162,19 +217,24 @@ export function compoundLabel(actions, idx) {
 }
 
 // Computes the chip amount associated with an action, including implied amounts
-// for `call` (matches last bet/raise/allin) and `check` by BB on preflop (= bb).
-export function impliedSize(actions, idx, { isPreflop, bb } = {}) {
+// for `call` (matches last bet/raise/allin) and `check` by the last blind on preflop.
+export function impliedSize(actions, idx, { isPreflop, bb, straddle = 0, straddleActor = null } = {}) {
   const a = actions[idx]
   if (!a) return null
   if (a.size) return a.size
+  // Initial preflop cost-to-call is straddle if posted, else bb.
+  const preflopOpenSize = (straddleActor && straddle) ? straddle : bb
   if (a.type === 'call') {
     for (let i = idx - 1; i >= 0; i--) {
       const p = actions[i]
       if ((p.type === 'bet' || p.type === 'raise' || p.type === 'allin') && p.size) return p.size
     }
-    return isPreflop && bb ? bb : null
+    return isPreflop && preflopOpenSize ? preflopOpenSize : null
   }
-  if (a.type === 'check' && isPreflop && a.actor === 'BB' && bb) return bb
+  if (a.type === 'check' && isPreflop) {
+    if (a.actor === straddleActor && straddle) return straddle
+    if (a.actor === 'BB' && bb && !straddleActor) return bb
+  }
   return null
 }
 

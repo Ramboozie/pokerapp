@@ -1,7 +1,12 @@
 import { useState, useEffect } from 'react'
 import { usePoker } from '../store/PokerContext.jsx'
 
-function formatDuration(startedAt) {
+function formatDuration(startedAt, manualMinutes = null) {
+  if (manualMinutes !== null) {
+    const h = Math.floor(manualMinutes / 60)
+    const m = manualMinutes % 60
+    return h > 0 ? `${h}h ${m}m` : `${m}m`
+  }
   const ms = Date.now() - new Date(startedAt).getTime()
   const h = Math.floor(ms / 3600000)
   const m = Math.floor((ms % 3600000) / 60000)
@@ -12,6 +17,8 @@ export default function EndSession({ navigate }) {
   const { activeSession, endSession, getSessionHands } = usePoker()
   const [sessionResult, setSessionResult] = useState('')
   const [endNotes, setEndNotes] = useState('')
+  const [manualHours, setManualHours] = useState('')
+  const [manualMinutes, setManualMinutes] = useState('')
 
   useEffect(() => {
     if (!activeSession) navigate('dashboard')
@@ -24,9 +31,11 @@ export default function EndSession({ navigate }) {
   const hasResult = sessionResult !== ''
 
   const handleEnd = () => {
+    const totalMinutes = (manualHours ? Number(manualHours) * 60 : 0) + (manualMinutes ? Number(manualMinutes) : 0)
     const resultData = {
       ...(hasResult ? { sessionNet: net } : {}),
       ...(endNotes.trim() ? { endNotes: endNotes.trim() } : {}),
+      ...(totalMinutes > 0 ? { manualMinutes: totalMinutes } : {}),
     }
     endSession(resultData)
   }
@@ -55,7 +64,7 @@ export default function EndSession({ navigate }) {
           )}
           <div className="flex justify-between text-sm">
             <span className="text-gray-500">Duration</span>
-            <span className="text-white font-medium">{formatDuration(activeSession.startedAt)}</span>
+            <span className="text-white font-medium">{formatDuration(activeSession.startedAt, (manualHours || manualMinutes) ? (Number(manualHours) * 60 + Number(manualMinutes)) : null)}</span>
           </div>
           <div className="flex justify-between text-sm">
             <span className="text-gray-500">Hands logged</span>
@@ -79,6 +88,39 @@ export default function EndSession({ navigate }) {
               </span>
             </div>
           )}
+        </div>
+
+        <div className="space-y-3">
+          <p className="text-sm font-medium text-gray-400">Override Duration (optional)</p>
+          <div className="flex gap-3">
+            <div className="flex-1">
+              <label className="text-xs text-gray-600 mb-1 block">Hours</label>
+              <select
+                value={manualHours}
+                onChange={e => setManualHours(e.target.value)}
+                className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-emerald-600"
+              >
+                <option value="">--</option>
+                {Array.from({ length: 25 }, (_, i) => (
+                  <option key={i} value={i}>{i}h</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex-1">
+              <label className="text-xs text-gray-600 mb-1 block">Minutes</label>
+              <select
+                value={manualMinutes}
+                onChange={e => setManualMinutes(e.target.value)}
+                className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-emerald-600"
+              >
+                <option value="">--</option>
+                {[0, 15, 30, 45].map(m => (
+                  <option key={m} value={m}>{m.toString().padStart(2, '0')}m</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <p className="text-xs text-gray-600">Leave blank to use actual time elapsed</p>
         </div>
 
         <div className="space-y-3">

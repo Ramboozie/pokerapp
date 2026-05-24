@@ -9,7 +9,12 @@ function formatDate(iso) {
   return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-function formatDuration(startedAt, endedAt) {
+function formatDuration(startedAt, endedAt, manualMinutes = null) {
+  if (manualMinutes !== null) {
+    const h = Math.floor(manualMinutes / 60)
+    const m = manualMinutes % 60
+    return h > 0 ? `${h}h ${m}m` : `${m}m`
+  }
   const ms = new Date(endedAt || Date.now()).getTime() - new Date(startedAt).getTime()
   const h = Math.floor(ms / 3600000)
   const m = Math.floor((ms % 3600000) / 60000)
@@ -138,7 +143,7 @@ export default function History({ navigate }) {
                   </div>
                   <div className="text-gray-500 text-xs">
                     {formatDate(s.startedAt)}
-                    {s.endedAt && ` · ${formatDuration(s.startedAt, s.endedAt)}`}
+                    {s.endedAt && ` · ${formatDuration(s.startedAt, s.endedAt, s.manualMinutes)}`}
                   </div>
                   <div className="flex items-center gap-3 mt-2">
                     <Stat label="Hands" value={hands.length} />

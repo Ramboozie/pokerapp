@@ -125,6 +125,13 @@ export function PokerProvider({ children }) {
     }))
   }
 
+  const updateSession = (sessionId, updates) => {
+    setState(prev => ({
+      ...prev,
+      sessions: prev.sessions.map(s => s.id === sessionId ? { ...s, ...updates } : s),
+    }))
+  }
+
   const activeSession = state.sessions.find(s => s.id === state.activeSessionId) || null
 
   const getSessionHands = (sid) => state.hands.filter(h => h.sessionId === sid)
@@ -156,6 +163,7 @@ export function PokerProvider({ children }) {
       deleteHand,
       deleteTell,
       deleteSession,
+      updateSession,
       getSessionHands,
       getSessionTells,
       getHandsWithTells,

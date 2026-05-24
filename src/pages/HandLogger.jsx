@@ -3,7 +3,10 @@ import { ChevronLeft, Plus, Minus, Eye, EyeOff, RotateCcw, Lock, Unlock, X } fro
 import { usePoker } from '../store/PokerContext.jsx'
 import { POSITIONS, POSITION_COLORS, RESULT_STYLES, TELL_CATEGORIES, TELL_CATEGORY_COLOR } from '../constants/gameConstants.js'
 import { TELL_PRESETS } from '../constants/tellPresets.js'
-import { getStreetState, compoundLabel, computePot, computePots } from '../utils/pokerUtils.js'
+import { RANKS, SUITS, SUIT_BY_ID } from '../constants/cardConstants.js'
+
+import { getStreetState, compoundLabel, computePot, computePots, parseStakes, getStraddleActor } from '../utils/pokerUtils.js'
+import CardPicker from '../components/CardPicker.jsx'
 
 const OUTCOMES = [
   { id: 'correct',   label: 'Correct',   cls: 'bg-emerald-700 text-emerald-200 border-emerald-600' },
@@ -23,13 +26,6 @@ const BOARD_CARD_COUNT = { flop: 3, turn: 1, river: 1 }
 const HERO_CLS    = 'bg-blue-600/30 text-blue-300 border-blue-500/50'
 const VILLAIN_CLS = 'bg-orange-600/30 text-orange-300 border-orange-500/50'
 
-const RANKS = ['A','K','Q','J','T','9','8','7','6','5','4','3','2']
-const SUITS = [
-  { id: 's', sym: '♠', cls: 'text-gray-200'    },
-  { id: 'h', sym: '♥', cls: 'text-red-400'     },
-  { id: 'd', sym: '♦', cls: 'text-red-400'     },
-  { id: 'c', sym: '♣', cls: 'text-emerald-400' },
-]
 
 export default function HandLogger({ navigate }) {
   const { logHand, activeSession, getSessionHands, getHandsWithTells, sessionPnL } = usePoker()
@@ -57,10 +53,10 @@ export default function HandLogger({ navigate }) {
   const [villainCards, setVillainCards]         = useState([])
   const [showVillainCards, setShowVillainCards]     = useState(false)
   const [boardCards, setBoardCards]                 = useState({ flop: [], turn: [], river: [] })
-  const [pickingBoardRank, setPickingBoardRank]     = useState(null)
+  const [selectedBoardIdx, setSelectedBoardIdx]     = useState(null)
   const [allInPlayers, setAllInPlayers]             = useState({})
 
-  useEffect(() => { setPickingBoardRank(null) }, [activeStreet, boardCards.flop.length, boardCards.turn.length, boardCards.river.length])
+  useEffect(() => { setSelectedBoardIdx(null) }, [activeStreet, boardCards.flop.length, boardCards.turn.length, boardCards.river.length])
 
   const [showTell, setShowTell]             = useState(false)
   const [category, setCategory]             = useState('')
@@ -86,8 +82,11 @@ export default function HandLogger({ navigate }) {
   })()
 
   const allInSet      = new Set(Object.keys(allInPlayers))
+  const { sb, bb, straddle } = parseStakes(activeSession?.stakes || '')
+  const straddleActor = getStraddleActor(allPlayers, straddle)
+  const streetOpts    = { straddleActor }
   const streetState   = (positionsLocked && allPlayers.length >= 2)
-    ? getStreetState(curActions, allPlayers, isPreflop, new Set([...prevFolds, ...allInSet]))
+    ? getStreetState(curActions, allPlayers, isPreflop, new Set([...prevFolds, ...allInSet]), streetOpts)
     : { currentActor: null, availableActions: [], isComplete: false, foldedPlayers: new Set() }
 
   const getActorLabel  = (pos) => {
@@ -96,25 +95,24 @@ export default function HandLogger({ navigate }) {
   }
   const getActorCls    = (pos) => pos === position ? HERO_CLS : VILLAIN_CLS
 
-  const allUsedCards  = [...heroCards, ...villainCards, ...Object.values(boardCards).flat()]
-  const boardReady    = activeStreet === 'preflop' || (boardCards[activeStreet]?.length || 0) >= BOARD_CARD_COUNT[activeStreet]
-  const stakeParts    = (activeSession?.stakes || '').split('/').map(Number)
-  const sb            = (stakeParts[0] > 0 ? stakeParts[0] : 0)
-  const bb            = (stakeParts[1] > 0 ? stakeParts[1] : 0)
-  const computedPot     = computePot(streetActions, sb, bb)
-  const potBreakdown    = computePots(streetActions, sb, bb, allInPlayers)
+  const allUsedCards    = [...heroCards, ...villainCards, ...Object.values(boardCards).flat()]
+  const boardReady      = activeStreet === 'preflop' || (boardCards[activeStreet]?.length || 0) >= BOARD_CARD_COUNT[activeStreet]
+  const computedPot     = computePot(streetActions, sb, bb, straddle, straddleActor)
+  const potBreakdown    = computePots(streetActions, sb, bb, allInPlayers, straddle, straddleActor)
+  // Initial preflop "last raise" amount is the straddle if posted, else the BB.
+  const preflopOpenSize = (straddleActor && straddle) ? straddle : bb
   const preflopLastAgg  = streetActions.preflop.reduce(
-    (agg, a) => (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') ? (a.size || agg) : agg, bb)
+    (agg, a) => (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') ? (a.size || agg) : agg, preflopOpenSize)
 
   const flopActionsComplete = positionsLocked && (() => {
     if (!streetActions.flop.length) return false
     const pf = new Set(streetActions.preflop.filter(a => a.type === 'fold').map(a => a.actor))
-    return getStreetState(streetActions.flop, allPlayers, false, pf).isComplete
+    return getStreetState(streetActions.flop, allPlayers, false, pf, streetOpts).isComplete
   })()
   const turnActionsComplete = positionsLocked && (() => {
     if (!streetActions.turn.length) return false
     const pf = new Set([...streetActions.preflop, ...streetActions.flop].filter(a => a.type === 'fold').map(a => a.actor))
-    return getStreetState(streetActions.turn, allPlayers, false, pf).isComplete
+    return getStreetState(streetActions.turn, allPlayers, false, pf, streetOpts).isComplete
   })()
   const pickingBoard = (() => {
     if (!positionsLocked || activeStreet === 'preflop') return null
@@ -123,6 +121,63 @@ export default function HandLogger({ navigate }) {
     if (activeStreet === 'river' && !boardCards.river.length && boardCards.turn.length === 1 && turnActionsComplete) return { street: 'river', idx: 0 }
     return null
   })()
+
+  // Compute which street the board picker is currently working on
+  const boardActiveStreet = pickingBoard?.street || selectedBoardIdx?.street || null
+  const findFirstBoardSuitless = (arr) => arr.findIndex(c => c && !c.suit)
+
+  const handleBoardRankClick = (rank) => {
+    if (!pickingBoard && !selectedBoardIdx) return
+    const street = boardActiveStreet
+    const arr = [...boardCards[street]]
+    if (selectedBoardIdx && selectedBoardIdx.street === street && arr[selectedBoardIdx.idx]) {
+      // Replace rank of selected card (keep suit)
+      arr[selectedBoardIdx.idx] = { rank, suit: arr[selectedBoardIdx.idx].suit }
+      setBoardCards(prev => ({ ...prev, [street]: arr }))
+    } else {
+      // Append new card without suit
+      const newIdx = arr.length
+      arr.push({ rank, suit: null })
+      setBoardCards(prev => ({ ...prev, [street]: arr }))
+      // Auto-advance: if street can accept more cards, leave selector clear so next rank appends; else move selector to first suitless
+      const maxForStreet = BOARD_CARD_COUNT[street]
+      if (arr.length >= maxForStreet) {
+        const suitlessIdx = findFirstBoardSuitless(arr)
+        if (suitlessIdx !== -1) setSelectedBoardIdx({ street, idx: suitlessIdx })
+        else setSelectedBoardIdx(null)
+      } else {
+        setSelectedBoardIdx(null)
+      }
+    }
+  }
+
+  const handleBoardSuitClick = (suitId) => {
+    const street = boardActiveStreet
+    if (!street) return
+    const arr = [...boardCards[street]]
+    let targetIdx = selectedBoardIdx?.street === street ? selectedBoardIdx.idx : -1
+    // If selected slot doesn't have a card, fall back to first suitless
+    if (targetIdx === -1 || !arr[targetIdx]) {
+      targetIdx = findFirstBoardSuitless(arr)
+      if (targetIdx === -1) return
+    }
+    const wasSuitless = !arr[targetIdx].suit
+    arr[targetIdx] = { rank: arr[targetIdx].rank, suit: suitId }
+    setBoardCards(prev => ({ ...prev, [street]: arr }))
+    // Only auto-advance if we just filled an originally-suitless card
+    if (wasSuitless) {
+      const nextSuitless = findFirstBoardSuitless(arr)
+      if (nextSuitless !== -1) setSelectedBoardIdx({ street, idx: nextSuitless })
+      else setSelectedBoardIdx(null)
+    }
+  }
+
+  const handleBoardCardClick = (street, idx) => {
+    const card = boardCards[street][idx]
+    if (card) {
+      setSelectedBoardIdx({ street, idx })
+    }
+  }
 
   const presets  = category ? (TELL_PRESETS[category] || []) : []
   const canSave  = position && result
@@ -157,7 +212,7 @@ export default function HandLogger({ navigate }) {
     setEffStep('select')
     setStreetActions(BLANK_STREETS)
     setBoardCards({ flop: [], turn: [], river: [] })
-    setPickingBoardRank(null)
+    setSelectedBoardIdx(null)
     setActiveStreet('preflop')
     setAllInPlayers({})
     clearPending()
@@ -194,12 +249,12 @@ export default function HandLogger({ navigate }) {
     setPositionsLocked(false)
     setStreetActions(BLANK_STREETS)
     setBoardCards({ flop: [], turn: [], river: [] })
-    setPickingBoardRank(null)
+    setSelectedBoardIdx(null)
     setAllInPlayers({})
     clearPending()
   }
 
-  const switchStreet = (id) => { setActiveStreet(id); clearPending(); setPickingBoardRank(null) }
+  const switchStreet = (id) => { setActiveStreet(id); clearPending(); setSelectedBoardIdx(null) }
 
   const pickAction = (type) => {
     const actor = streetState.currentActor
@@ -223,7 +278,7 @@ export default function HandLogger({ navigate }) {
     }
     clearPending()
     const newAllInSet = type === 'allin' ? new Set([...allInSet, actor]) : allInSet
-    const newState   = getStreetState(newActions, allPlayers, isPreflop, new Set([...prevFolds, ...newAllInSet]))
+    const newState   = getStreetState(newActions, allPlayers, isPreflop, new Set([...prevFolds, ...newAllInSet]), streetOpts)
     if (newState.isComplete) {
       const nextIdx = streetOrder.indexOf(activeStreet) + 1
       if (nextIdx < streetOrder.length) setActiveStreet(streetOrder[nextIdx])
@@ -233,12 +288,6 @@ export default function HandLogger({ navigate }) {
   const undoLast = () => {
     setStreetActions(prev => ({ ...prev, [activeStreet]: prev[activeStreet].slice(0, -1) }))
     clearPending()
-  }
-
-  const addBoardCard = (rank, suitId) => {
-    const { street } = pickingBoard
-    setBoardCards(prev => ({...prev, [street]: [...prev[street], {rank, suit: suitId}]}))
-    setPickingBoardRank(null)
   }
 
   const clearLastBoardCard = () => {
@@ -255,7 +304,7 @@ export default function HandLogger({ navigate }) {
       setStreetActions(prev => ({...prev, flop: [], turn: [], river: []}))
       setActiveStreet('flop')
     }
-    setPickingBoardRank(null)
+    setSelectedBoardIdx(null)
     clearPending()
   }
 
@@ -271,7 +320,7 @@ export default function HandLogger({ navigate }) {
     clearPending()
     setHeroCards([]); setVillainCards([]); setShowVillainCards(false)
     setBoardCards({ flop: [], turn: [], river: [] })
-    setPickingBoardRank(null)
+    setSelectedBoardIdx(null)
     setAllInPlayers({})
     setShowTell(false); setCategory(''); setSelectedPreset('')
     setDescription(''); setConfidence(3); setOutcome('correct')
@@ -309,13 +358,10 @@ export default function HandLogger({ navigate }) {
       <div className="space-y-5">
         <Field label="Your Hand">
           <div className="flex items-center gap-2">
-            <div className={heroCards.length === 2
-              ? 'inline-flex border border-gray-600 rounded-xl p-2 bg-gray-900'
-              : 'flex-1 bg-gray-900 border border-gray-700 rounded-2xl p-3'}>
+            <div className="flex-1 bg-gray-900 border border-gray-700 rounded-2xl p-3">
               <CardPicker
                 cards={heroCards}
-                onAdd={card => setHeroCards(prev => [...prev, card])}
-                onClear={() => setHeroCards([])}
+                onChange={setHeroCards}
                 usedCards={allUsedCards}
                 hideUndo
               />
@@ -512,22 +558,25 @@ export default function HandLogger({ navigate }) {
                       const [st, idx] = item
                       const card = boardCards[st][idx]
                       const isPicking = pickingBoard?.street === st && pickingBoard?.idx === idx
-                      const suit = card ? SUITS.find(s => s.id === card.suit) : null
+                      const isSelected = selectedBoardIdx?.street === st && selectedBoardIdx?.idx === idx
+                      const suit = card?.suit ? SUIT_BY_ID[card.suit] : null
                       const locked = !card && !isPicking && !(
                         st === 'flop' ||
                         (st === 'turn' && boardCards.flop.length === 3 && flopActionsComplete) ||
                         (st === 'river' && boardCards.turn.length === 1 && turnActionsComplete)
                       )
                       return (
-                        <div key={`${st}${idx}`}
-                          className={`flex-1 h-28 rounded-lg border-2 flex flex-col items-center justify-center transition-colors
-                            ${card ? 'bg-gray-800 border-gray-600'
-                              : isPicking ? 'bg-gray-900 border-emerald-500'
-                              : locked ? 'bg-gray-900 border-dashed border-gray-800 opacity-30'
-                              : 'bg-gray-900 border-dashed border-gray-600'}`}>
+                        <div key={`${st}${idx}`} onClick={() => handleBoardCardClick(st, idx)}
+                          className={`flex-1 h-28 rounded-lg border-2 flex flex-col items-center justify-center transition-all cursor-pointer
+                            ${card ? 'bg-gray-800' : 'bg-gray-900 border-dashed'}
+                            ${isSelected ? 'border-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.5)]' : card ? 'border-gray-600' : locked ? 'border-gray-800 opacity-30' : 'border-gray-600'}`}>
                           {card
                             ? <><span className="text-sm font-bold text-white leading-none">{card.rank}</span>
-                                <span className={`text-sm leading-tight ${suit?.cls}`}>{suit?.sym}</span></>
+                                {suit ? (
+                                  <span className={`text-sm leading-tight ${suit.cls}`}>{suit.sym}</span>
+                                ) : (
+                                  <span className="text-sm leading-tight text-gray-500">?</span>
+                                )}</>
                             : <span className={`text-xs font-bold ${isPicking ? 'text-emerald-500' : 'text-gray-700'}`}>?</span>}
                         </div>
                       )
@@ -539,33 +588,48 @@ export default function HandLogger({ navigate }) {
                       </button>
                     )}
                   </div>
-                  {pickingBoard && (
+                  {(pickingBoard || (selectedBoardIdx && boardCards[selectedBoardIdx.street][selectedBoardIdx.idx])) && (
                     <div className="space-y-2">
                       <div className="grid grid-cols-7 gap-1">
                         {RANKS.map(r => (
-                          <button key={r} onClick={() => setPickingBoardRank(prev => prev === r ? null : r)}
+                          <button key={r} onClick={() => handleBoardRankClick(r)}
                             className={`py-2.5 rounded-lg text-xs font-bold transition-colors
-                              ${pickingBoardRank === r ? 'bg-emerald-600 text-white' : 'bg-gray-800 text-gray-300 active:bg-gray-700'}`}>
+                              bg-gray-800 text-gray-300 active:bg-gray-700`}>
                             {r}
                           </button>
                         ))}
                       </div>
-                      {pickingBoardRank && (
-                        <div className="flex gap-2">
-                          {SUITS.map(s => {
-                            const used = allUsedCards.some(c => c.rank === pickingBoardRank && c.suit === s.id)
-                            return (
-                              <button key={s.id} onClick={() => !used && addBoardCard(pickingBoardRank, s.id)}
-                                disabled={used}
-                                className={`flex-1 py-3 rounded-xl border text-2xl transition-colors
-                                  ${used ? 'opacity-25 bg-gray-800 border-gray-700 cursor-default'
-                                    : `bg-gray-800 border-gray-600 ${s.cls} active:bg-gray-700`}`}>
-                                {s.sym}
-                              </button>
-                            )
-                          })}
-                        </div>
-                      )}
+                      {(() => {
+                        const street = boardActiveStreet
+                        if (!street) return null
+                        const arr = boardCards[street]
+                        // Prefer selected card (even if it has a suit), else first suitless
+                        let targetIdx = selectedBoardIdx?.street === street ? selectedBoardIdx.idx : -1
+                        if (targetIdx === -1 || !arr[targetIdx]) {
+                          targetIdx = findFirstBoardSuitless(arr)
+                        }
+                        if (targetIdx === -1 || !arr[targetIdx]) return null
+                        const targetCard = arr[targetIdx]
+                        return (
+                          <div className="flex gap-2">
+                            {SUITS.map(s => {
+                              const isCurrent = targetCard.suit === s.id
+                              const usedByOther = !isCurrent && allUsedCards.some(c => c.rank === targetCard.rank && c.suit === s.id)
+                              return (
+                                <button key={s.id} onClick={() => !usedByOther && handleBoardSuitClick(s.id)}
+                                  disabled={usedByOther}
+                                  className={`flex-1 py-3 rounded-xl border text-2xl transition-colors
+                                    ${usedByOther ? 'opacity-25 bg-gray-800 border-gray-700 cursor-default'
+                                      : isCurrent
+                                        ? `bg-gray-700 border-emerald-500 ${s.cls}`
+                                        : `bg-gray-800 border-gray-600 ${s.cls} active:bg-gray-700`}`}>
+                                  {s.sym}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )
+                      })()}
                     </div>
                   )}
                 </div>
@@ -834,13 +898,10 @@ export default function HandLogger({ navigate }) {
             {showVillainCards ? 'Hide Villain Hand' : 'Add Villain Hand'}
           </button>
           {showVillainCards && (
-            <div className={`mt-3 ${villainCards.length === 2
-              ? 'inline-flex border border-gray-600 rounded-xl p-2 bg-gray-900'
-              : 'w-full bg-gray-900 border border-gray-700 rounded-2xl p-3'}`}>
+            <div className="mt-3 w-full bg-gray-900 border border-gray-700 rounded-2xl p-3">
               <CardPicker
                 cards={villainCards}
-                onAdd={card => setVillainCards(prev => [...prev, card])}
-                onClear={() => setVillainCards([])}
+                onChange={setVillainCards}
                 usedCards={allUsedCards}
               />
             </div>
@@ -909,77 +970,3 @@ function Field({ label, children }) {
   )
 }
 
-function NumberInput({ value, onChange, placeholder }) {
-  return (
-    <input type="number" inputMode="numeric" value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
-      className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 focus:outline-none focus:border-emerald-600"
-    />
-  )
-}
-
-function CardPicker({ cards, onAdd, onClear, usedCards = [], maxCards = 2, compact = false, hideUndo = false }) {
-  const [pickRank, setPickRank] = useState(null)
-  const isUsed   = (r, s) => usedCards.some(c => c.rank === r && c.suit === s)
-  const addCard  = (rank, suitId) => { onAdd({ rank, suit: suitId }); setPickRank(null) }
-
-  return (
-    <div className="space-y-3">
-      <div className="flex gap-2 items-center flex-wrap">
-        {Array.from({length: maxCards}).map((_, i) => {
-          const card = cards[i]
-          const suit = card ? SUITS.find(s => s.id === card.suit) : null
-          return (
-            <div key={i} className={`${compact ? 'w-10 h-14' : 'w-20 h-28'} rounded-xl border-2 flex flex-col items-center justify-center select-none
-              ${card ? 'bg-gray-800 border-gray-500' : 'border-dashed border-gray-700 bg-gray-900'}`}>
-              {card ? (
-                <>
-                  <span className={`${compact ? 'text-base' : 'text-3xl'} font-bold text-white leading-none`}>{card.rank}</span>
-                  <span className={`${compact ? 'text-base' : 'text-3xl'} leading-tight ${suit?.cls}`}>{suit?.sym}</span>
-                </>
-              ) : (
-                <span className={`text-gray-700 ${compact ? 'text-base' : 'text-3xl'} font-bold`}>?</span>
-              )}
-            </div>
-          )
-        })}
-        {cards.length > 0 && !hideUndo && (
-          <button onClick={() => { onClear(); setPickRank(null) }}
-            className="ml-1 p-2 rounded-xl border border-gray-700 bg-gray-800 text-gray-500 active:bg-gray-700 active:text-gray-200">
-            <RotateCcw size={compact ? 12 : 16} />
-          </button>
-        )}
-      </div>
-
-      {cards.length < maxCards && (
-        <>
-          <div className="grid grid-cols-7 gap-1">
-            {RANKS.map(r => (
-              <button key={r} onClick={() => setPickRank(prev => prev === r ? null : r)}
-                className={`py-2 rounded-lg text-sm font-bold transition-colors
-                  ${pickRank === r ? 'bg-emerald-600 text-white' : 'bg-gray-800 text-gray-300 active:bg-gray-700'}`}>
-                {r}
-              </button>
-            ))}
-          </div>
-          {pickRank && (
-            <div className="flex gap-2">
-              {SUITS.map(s => {
-                const used = isUsed(pickRank, s.id)
-                return (
-                  <button key={s.id} onClick={() => !used && addCard(pickRank, s.id)}
-                    disabled={used}
-                    className={`flex-1 py-4 rounded-xl border text-3xl transition-colors
-                      ${used
-                        ? 'opacity-25 bg-gray-800 border-gray-700 cursor-default'
-                        : `bg-gray-800 border-gray-600 ${s.cls} active:bg-gray-700`}`}>
-                    {s.sym}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  )
-}
