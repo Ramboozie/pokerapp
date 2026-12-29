@@ -13,11 +13,18 @@ const initialState = {
 }
 
 export function PokerProvider({ children }) {
+  const [loadProblem, setLoadProblem] = useState(false)
+  const [saveError, setSaveError] = useState(false)
+
   const [state, setState] = useState(() => {
+    let raw = null
     try {
-      const raw = localStorage.getItem(STORAGE_KEY)
-      return raw ? JSON.parse(raw) : initialState
+      raw = localStorage.getItem(STORAGE_KEY)
+      return raw ? { ...initialState, ...JSON.parse(raw) } : initialState
     } catch {
+      // Unreadable data: keep a copy before the first save overwrites it, then start empty.
+      try { if (raw) localStorage.setItem(`${STORAGE_KEY}-unreadable-${Date.now()}`, raw) } catch { /* ignore */ }
+      setTimeout(() => setLoadProblem(true), 0)
       return initialState
     }
   })
@@ -25,7 +32,10 @@ export function PokerProvider({ children }) {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-    } catch {}
+      setSaveError(false)
+    } catch {
+      setSaveError(true)
+    }
   }, [state])
 
   const startSession = (data) => {
@@ -35,6 +45,7 @@ export function PokerProvider({ children }) {
       startedAt: new Date().toISOString(),
       endedAt: null,
       gameType: data.gameType || 'NLH',
+      gameStyle: data.gameStyle || [],
       stakes: data.stakes || '',
       venue: data.venue || '',
       notes: data.notes || '',
@@ -154,6 +165,8 @@ export function PokerProvider({ children }) {
       tells: state.tells,
       activeSessionId: state.activeSessionId,
       activeSession,
+      saveError,
+      loadProblem,
       startSession,
       endSession,
       logHand,

@@ -1,12 +1,17 @@
-import { useState, useEffect } from 'react'
-import { ChevronLeft, Plus, Minus, Eye, EyeOff, RotateCcw, Lock, Unlock, X } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { ChevronLeft, Plus, Minus, Eye, EyeOff, RotateCcw, Lock, Unlock, X, Star } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
-import { POSITIONS, POSITION_COLORS, RESULT_STYLES, TELL_CATEGORIES, TELL_CATEGORY_COLOR } from '../constants/gameConstants.js'
+import { POSITION_COLORS, RESULT_STYLES, TELL_CATEGORIES, TELL_CATEGORY_COLOR } from '../constants/gameConstants.js'
 import { TELL_PRESETS } from '../constants/tellPresets.js'
 import { RANKS, SUITS, SUIT_BY_ID } from '../constants/cardConstants.js'
 
-import { getStreetState, compoundLabel, computePot, computePots, parseStakes, getStraddleActor } from '../utils/pokerUtils.js'
+import { analyzeHand, buildAction, compoundLabel, computePot, parseStakes, runoutMessage } from '../utils/pokerUtils.js'
 import CardPicker from '../components/CardPicker.jsx'
+import { isKeySpot, toggleKeySpot, pruneKeySpots, sortKeySpots } from '../utils/keySpots.js'
+import { loadDraft, saveDraft, clearDraft } from '../utils/handDraft.js'
+import { isCompleteHand, pruneVillainHands, legacyVillainCards, nextVillainNeedingCards, villainCardsExcept } from '../utils/villainHands.js'
+import { clampCount, DEFAULT_PLAYERS_DEALT, MIN_PLAYERS_DEALT, MAX_PLAYERS_DEALT } from '../utils/counts.js'
+import { positionsForTable, positionLabel, isHeadsUpTable, straddleSeatsForTable, defaultStraddleSeat } from '../utils/tablePositions.js'
 
 const OUTCOMES = [
   { id: 'correct',   label: 'Correct',   cls: 'bg-emerald-700 text-emerald-200 border-emerald-600' },
@@ -30,64 +35,116 @@ const VILLAIN_CLS = 'bg-orange-600/30 text-orange-300 border-orange-500/50'
 export default function HandLogger({ navigate }) {
   const { logHand, activeSession, getSessionHands, getHandsWithTells, sessionPnL } = usePoker()
 
-  const [position, setPosition]     = useState('')
-  const [numPlayers, setNumPlayers] = useState(2)
-  const [effStacks, setEffStacks]   = useState({})        // { POS: amount }
-  const [effStep, setEffStep]       = useState('select')  // 'select' | 'enter' | 'ask' | 'done'
+  // A hand left half-logged (phone call, app switch, reload, tapping another tab) is restored from its draft.
+  const [savedDraft] = useState(() => loadDraft(activeSession?.id))
+  const d = savedDraft?.fields || {}
+  const [draftBanner, setDraftBanner] = useState(!!savedDraft)
+
+  const [position, setPosition]     = useState(d.position ?? '')
+  const [numPlayers, setNumPlayers] = useState(d.numPlayers ?? 2)
+  const [playersDealt, setPlayersDealt] = useState(d.playersDealt ?? DEFAULT_PLAYERS_DEALT)   // players dealt in this hand (table size)
+  // Straddle is per hand. A session set up as e.g. "2/5/10" starts each hand with Straddle = Yes.
+  const stakesInit = parseStakes(activeSession?.stakes || '')
+  const [straddleOn, setStraddleOn]     = useState(d.straddleOn ?? stakesInit.straddle > 0)
+  const [straddleSeat, setStraddleSeat] = useState(d.straddleSeat ?? defaultStraddleSeat(DEFAULT_PLAYERS_DEALT))
+  const [straddleAmt, setStraddleAmt]   = useState(d.straddleAmt ?? String(stakesInit.straddle || stakesInit.bb * 2 || ''))
+  const [effStacks, setEffStacks]   = useState(d.effStacks ?? {})        // { POS: amount }
+  const [effStep, setEffStep]       = useState('idle')  // 'idle' | 'select' | 'enter'  (stacks are optional)
   const [effPlayer, setEffPlayer]   = useState('')
   const [effAmount, setEffAmount]   = useState('')
-  const [result, setResult]         = useState('')
-  const [notes, setNotes]           = useState('')
+  const [result, setResult]         = useState(d.result ?? '')
+  const [notes, setNotes]           = useState(d.notes ?? '')
 
-  const [villainPositions, setVillainPositions] = useState([])
-  const [positionsLocked, setPositionsLocked]   = useState(false)
+  const [villainPositions, setVillainPositions] = useState(d.villainPositions ?? [])
+  const [positionsLocked, setPositionsLocked]   = useState(d.positionsLocked ?? false)
 
-  const [streetActions, setStreetActions] = useState(BLANK_STREETS)
-  const [activeStreet, setActiveStreet]   = useState('preflop')
+  const [streetActions, setStreetActions] = useState(d.streetActions ?? BLANK_STREETS)
+  const [activeStreet, setActiveStreet]   = useState(d.activeStreet ?? 'preflop')
   const [awaitingSize, setAwaitingSize]   = useState(false)
   const [pendingType, setPendingType]     = useState(null)
   const [pendingActor, setPendingActor]   = useState(null)
   const [pendingSize, setPendingSize]     = useState('')
 
-  const [heroCards, setHeroCards]               = useState([])
-  const [villainCards, setVillainCards]         = useState([])
-  const [showVillainCards, setShowVillainCards]     = useState(false)
-  const [boardCards, setBoardCards]                 = useState({ flop: [], turn: [], river: [] })
+  const [heroCards, setHeroCards]               = useState(d.heroCards ?? [])
+  const [villainHands, setVillainHands]         = useState(d.villainHands ?? {})     // { SEAT: [card, card] }, one entry per villain
+  const [activeVillain, setActiveVillain]       = useState(null)   // villain whose cards are being entered
+  const [showVillainCards, setShowVillainCards]     = useState(d.showVillainCards ?? false)
+  const [boardCards, setBoardCards]                 = useState(d.boardCards ?? { flop: [], turn: [], river: [] })
   const [selectedBoardIdx, setSelectedBoardIdx]     = useState(null)
-  const [allInPlayers, setAllInPlayers]             = useState({})
+  const [keySpots, setKeySpots]                     = useState(d.keySpots ?? [])   // starred actions: [{ street, index }]
 
+  // A star only ever points at an action that still exists (undo / reset removes it).
+  useEffect(() => { setKeySpots(prev => { const next = pruneKeySpots(prev, streetActions); return next.length === prev.length ? prev : next }) }, [streetActions])
   useEffect(() => { setSelectedBoardIdx(null) }, [activeStreet, boardCards.flop.length, boardCards.turn.length, boardCards.river.length])
 
-  const [showTell, setShowTell]             = useState(false)
-  const [category, setCategory]             = useState('')
-  const [selectedPreset, setSelectedPreset] = useState('')
-  const [description, setDescription]       = useState('')
-  const [confidence, setConfidence]         = useState(3)
-  const [outcome, setOutcome]               = useState('correct')
+  const [showTell, setShowTell]             = useState(d.showTell ?? false)
+  const [category, setCategory]             = useState(d.category ?? '')
+  const [selectedPreset, setSelectedPreset] = useState(d.selectedPreset ?? '')
+  const [description, setDescription]       = useState(d.description ?? '')
+  const [confidence, setConfidence]         = useState(d.confidence ?? 3)
+  const [outcome, setOutcome]               = useState(d.outcome ?? 'correct')
+
+  // Save the in-progress hand shortly after every change, and immediately when the app is hidden or closed.
+  const draftFields = {
+    position, numPlayers, playersDealt, straddleOn, straddleSeat, straddleAmt, effStacks, result, notes,
+    villainPositions, positionsLocked, streetActions, activeStreet, heroCards, villainHands, showVillainCards,
+    boardCards, keySpots, showTell, category, selectedPreset, description, confidence, outcome,
+  }
+  const draftRef = useRef(draftFields)
+  draftRef.current = draftFields
+  const sessionIdForDraft = activeSession?.id
+  useEffect(() => {
+    const t = setTimeout(() => saveDraft(sessionIdForDraft, draftRef.current), 300)
+    return () => clearTimeout(t)
+  })
+  useEffect(() => {
+    const flush = () => saveDraft(sessionIdForDraft, draftRef.current)
+    const onHide = () => { if (document.visibilityState === 'hidden') flush() }
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('pagehide', flush)
+    return () => { document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', flush) }
+  }, [sessionIdForDraft])
+
+  // ── Hand state: derived from the logged actions + effective stacks ──────────
+  // (computed before the early return so the run-out effect below keeps hook order stable)
+  const allPlayers    = [position, ...villainPositions].filter(Boolean)
+  const { sb, bb } = parseStakes(activeSession?.stakes || '')
+  // The straddler posts the straddle even when they are not in the hand (it is then dead money).
+  const straddleSeats   = straddleSeatsForTable(playersDealt)
+  const straddleAmount  = Number(straddleAmt) > 0 ? Number(straddleAmt) : 0
+  const straddleActive  = straddleOn && straddleSeats.includes(straddleSeat) && straddleAmount > 0
+  const straddle        = straddleActive ? straddleAmount : 0
+  const straddleActor   = straddleActive ? straddleSeat : null
+  const handCtx       = { players: allPlayers, sb, bb, straddle, straddleActor, stacks: effStacks, headsUpTable: isHeadsUpTable(playersDealt) }
+  const tableSeats    = positionsForTable(playersDealt)
+  const analysis      = (positionsLocked && allPlayers.length >= 2) ? analyzeHand(streetActions, handCtx) : null
+
+  // When betting is over (all-in) the remaining streets need only board cards:
+  // jump to the next street as soon as the current street's cards are all chosen.
+  const streetCardsDone = (street) => boardCards[street].length >= BOARD_CARD_COUNT[street] && boardCards[street].every(c => c.suit)
+  const cardsDoneRef = useRef({ flop: false, turn: false })
+  useEffect(() => {
+    ;['flop', 'turn'].forEach(street => {
+      const done = streetCardsDone(street)
+      if (done && !cardsDoneRef.current[street] && activeStreet === street && analysis?.streets[street].runout) {
+        setActiveStreet(street === 'flop' ? 'turn' : 'river')
+      }
+      cardsDoneRef.current[street] = done
+    })
+  }, [boardCards, activeStreet, analysis?.streets.flop.runout, analysis?.streets.turn.runout])
 
   if (!activeSession) { navigate('dashboard'); return null }
 
-  const allPlayers    = [position, ...villainPositions].filter(Boolean)
   const canLock       = position && villainPositions.length === numPlayers - 1
   const curActions    = streetActions[activeStreet]
   const isPreflop     = activeStreet === 'preflop'
 
   const streetOrder   = ['preflop', 'flop', 'turn', 'river']
-  const prevFolds     = (() => {
-    const f = new Set()
-    streetOrder.slice(0, streetOrder.indexOf(activeStreet)).forEach(s =>
-      streetActions[s].filter(a => a.type === 'fold').forEach(a => f.add(a.actor))
-    )
-    return f
-  })()
-
-  const allInSet      = new Set(Object.keys(allInPlayers))
-  const { sb, bb, straddle } = parseStakes(activeSession?.stakes || '')
-  const straddleActor = getStraddleActor(allPlayers, straddle)
-  const streetOpts    = { straddleActor }
-  const streetState   = (positionsLocked && allPlayers.length >= 2)
-    ? getStreetState(curActions, allPlayers, isPreflop, new Set([...prevFolds, ...allInSet]), streetOpts)
-    : { currentActor: null, availableActions: [], isComplete: false, foldedPlayers: new Set() }
+  const hasAllIns     = !!analysis && analysis.allIn.size > 0
+  const streetState   = analysis
+    ? analysis.streets[activeStreet]
+    : { currentActor: null, availableActions: [], isComplete: false, foldedPlayers: new Set(),
+        toCall: 0, callAmount: 0, maxTo: Infinity, canAllIn: false, streetBet: 0, streetCommit: {}, runout: false }
 
   const getActorLabel  = (pos) => {
     if (pos === position) return numPlayers <= 2 ? 'Hero' : `Hero (${pos})`
@@ -95,25 +152,24 @@ export default function HandLogger({ navigate }) {
   }
   const getActorCls    = (pos) => pos === position ? HERO_CLS : VILLAIN_CLS
 
-  const allUsedCards    = [...heroCards, ...villainCards, ...Object.values(boardCards).flat()]
+  const allUsedCards    = [...heroCards, ...Object.values(villainHands).flat(), ...Object.values(boardCards).flat()]
   const boardReady      = activeStreet === 'preflop' || (boardCards[activeStreet]?.length || 0) >= BOARD_CARD_COUNT[activeStreet]
-  const computedPot     = computePot(streetActions, sb, bb, straddle, straddleActor)
-  const potBreakdown    = computePots(streetActions, sb, bb, allInPlayers, straddle, straddleActor)
+  // potBreakdown: includes a bet still waiting for a response (used while action is pending
+  // and for % sizing). potSettled: uncalled chips returned (used for saving + card entry).
+  const computedPot     = analysis ? analysis.potLive.total : computePot(streetActions, sb, bb, straddle, straddleActor)
+  const potBreakdown    = analysis ? analysis.potLive : { main: computedPot, sides: [], total: computedPot }
+  const potSettled      = analysis ? analysis.pot : potBreakdown
   // Initial preflop "last raise" amount is the straddle if posted, else the BB.
   const preflopOpenSize = (straddleActor && straddle) ? straddle : bb
   const preflopLastAgg  = streetActions.preflop.reduce(
     (agg, a) => (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') ? (a.size || agg) : agg, preflopOpenSize)
 
-  const flopActionsComplete = positionsLocked && (() => {
-    if (!streetActions.flop.length) return false
-    const pf = new Set(streetActions.preflop.filter(a => a.type === 'fold').map(a => a.actor))
-    return getStreetState(streetActions.flop, allPlayers, false, pf, streetOpts).isComplete
-  })()
-  const turnActionsComplete = positionsLocked && (() => {
-    if (!streetActions.turn.length) return false
-    const pf = new Set([...streetActions.preflop, ...streetActions.flop].filter(a => a.type === 'fold').map(a => a.actor))
-    return getStreetState(streetActions.turn, allPlayers, false, pf, streetOpts).isComplete
-  })()
+  // A street is "done" once its betting is finished — or when nobody can bet any more
+  // (all-in run-out), in which case the next street's cards can be entered straight away.
+  const streetDone = (street) => !!analysis && analysis.streets[street].isComplete &&
+    (streetActions[street].length > 0 || analysis.streets[street].runout)
+  const flopActionsComplete = positionsLocked && streetDone('flop')
+  const turnActionsComplete = positionsLocked && streetDone('turn')
   const pickingBoard = (() => {
     if (!positionsLocked || activeStreet === 'preflop') return null
     if (activeStreet === 'flop' && boardCards.flop.length < 3) return { street: 'flop', idx: boardCards.flop.length }
@@ -183,22 +239,23 @@ export default function HandLogger({ navigate }) {
   const canSave  = position && result
 
   const clearPending = () => { setAwaitingSize(false); setPendingType(null); setPendingActor(null); setPendingSize('') }
-  const hasAllIns    = Object.keys(allInPlayers).length > 0
 
   const toggleVillainPosition = (pos) => {
     if (positionsLocked) return
     setVillainPositions(prev => {
       if (prev.includes(pos)) {
         setEffStacks(es => { const n = { ...es }; delete n[pos]; return n })
+        setVillainHands(h => { const n = { ...h }; delete n[pos]; return n })
+        setActiveVillain(a => (a === pos ? null : a))
         return prev.filter(p => p !== pos)
       }
       return prev.length < numPlayers - 1 ? [...prev, pos] : prev
     })
-    setEffStep('select')
+    setEffStep('idle')
   }
 
   const changeNumPlayers = (delta) => {
-    const next = Math.max(2, Math.min(5, numPlayers + delta))
+    const next = Math.max(2, Math.min(5, playersDealt, numPlayers + delta))
     setNumPlayers(next)
     setPositionsLocked(false)
     setVillainPositions(prev => {
@@ -209,13 +266,37 @@ export default function HandLogger({ navigate }) {
       })
       return kept
     })
-    setEffStep('select')
+    setEffStep('idle')
     setStreetActions(BLANK_STREETS)
     setBoardCards({ flop: [], turn: [], river: [] })
     setSelectedBoardIdx(null)
     setActiveStreet('preflop')
-    setAllInPlayers({})
     clearPending()
+  }
+
+  // Players dealt in (table size). Can't be smaller than the players involved in the action, and
+  // seats that don't exist at the new table size (e.g. UTG+1 at 4-handed) are dropped.
+  const changeDealt = (n) => {
+    const next = clampCount(n, MIN_PLAYERS_DEALT, MAX_PLAYERS_DEALT, playersDealt)
+    setPlayersDealt(next)
+    const seats = positionsForTable(next)
+    const heroGone     = position && !seats.includes(position)
+    const villainsGone = villainPositions.some(p => !seats.includes(p))
+    const straddleMoved = straddleOn && !straddleSeatsForTable(next).includes(straddleSeat)
+    if (straddleMoved) setStraddleSeat(defaultStraddleSeat(next))
+    if (heroGone) setPosition('')
+    if (villainsGone) setVillainPositions(v => v.filter(p => seats.includes(p)))
+    if (heroGone || villainsGone || straddleMoved) {
+      setEffStacks(es => Object.fromEntries(Object.entries(es).filter(([k]) => seats.includes(k) && (k !== position || !heroGone))))
+      setEffStep('idle')
+      setPositionsLocked(false)
+      setStreetActions(BLANK_STREETS)
+      setBoardCards({ flop: [], turn: [], river: [] })
+      setSelectedBoardIdx(null)
+      setActiveStreet('preflop')
+      clearPending()
+    }
+    if (numPlayers > next) changeNumPlayers(next - numPlayers)
   }
 
   const selectEffPlayer  = (pos) => { setEffPlayer(pos); setEffAmount(String(effStacks[pos] || '')); setEffStep('enter') }
@@ -225,16 +306,11 @@ export default function HandLogger({ navigate }) {
     const next = { ...effStacks, [effPlayer]: amt }
     setEffStacks(next)
     setEffPlayer(''); setEffAmount('')
-    const total = [position, ...villainPositions].filter(Boolean).length
-    setEffStep(Object.keys(next).length >= total ? 'done' : 'ask')
+    setEffStep('idle')
   }
   const removeEffStack   = (pos) => {
     setEffStacks(es => { const n = { ...es }; delete n[pos]; return n })
-    setEffStep('select')
-  }
-  const answerAnother    = (yes) => {
-    if (yes) setEffStep('select')
-    else setEffStep('done')
+    setEffStep('idle')
   }
 
   const lockPositions = () => {
@@ -250,7 +326,6 @@ export default function HandLogger({ navigate }) {
     setStreetActions(BLANK_STREETS)
     setBoardCards({ flop: [], turn: [], river: [] })
     setSelectedBoardIdx(null)
-    setAllInPlayers({})
     clearPending()
   }
 
@@ -260,26 +335,25 @@ export default function HandLogger({ navigate }) {
     const actor = streetState.currentActor
     if (type === 'bet' || type === 'raise' || type === 'allin') {
       setPendingActor(actor); setPendingType(type)
-      if (type === 'allin' && effStacks[actor]) {
-        setPendingSize(String(effStacks[actor]))
-      }
+      // All In pre-fills the most this player can put in on this street (their stack behind).
+      if (type === 'allin' && Number.isFinite(streetState.maxTo)) setPendingSize(String(streetState.maxTo))
       setAwaitingSize(true)
     } else {
       commitAction(type, actor, null)
     }
   }
 
+  // Sizes are street totals ("raise to"). Entered stacks are hard limits: a size past the
+  // actor's stack is clamped and recorded as an all-in; a call for more than they have
+  // left is recorded as an all-in call for what they can cover.
   const commitAction = (type, actor, size) => {
-    const newAction  = { actor, type, size: size ? Number(size) : null }
+    const newAction  = buildAction(streetState, type, actor, size)
+    if (!newAction) return   // an all-in without a valid amount is never recorded
     const newActions = [...curActions, newAction]
     setStreetActions(prev => ({ ...prev, [activeStreet]: newActions }))
-    if (type === 'allin') {
-      setAllInPlayers(prev => ({ ...prev, [actor]: Number(size) || 0 }))
-    }
     clearPending()
-    const newAllInSet = type === 'allin' ? new Set([...allInSet, actor]) : allInSet
-    const newState   = getStreetState(newActions, allPlayers, isPreflop, new Set([...prevFolds, ...newAllInSet]), streetOpts)
-    if (newState.isComplete) {
+    const next = analyzeHand({ ...streetActions, [activeStreet]: newActions }, handCtx)
+    if (next.streets[activeStreet].isComplete) {
       const nextIdx = streetOrder.indexOf(activeStreet) + 1
       if (nextIdx < streetOrder.length) setActiveStreet(streetOrder[nextIdx])
     }
@@ -312,36 +386,42 @@ export default function HandLogger({ navigate }) {
   const handlePresetSelect   = (p)   => { setSelectedPreset(p); setDescription(p) }
 
   const resetForm = () => {
-    setPosition(''); setNumPlayers(2)
-    setEffStacks({}); setEffStep('select'); setEffPlayer(''); setEffAmount('')
+    setPosition(''); setNumPlayers(2); setPlayersDealt(DEFAULT_PLAYERS_DEALT)
+    setStraddleOn(stakesInit.straddle > 0); setStraddleSeat(defaultStraddleSeat(DEFAULT_PLAYERS_DEALT)); setStraddleAmt(String(stakesInit.straddle || stakesInit.bb * 2 || ''))
+    setEffStacks({}); setEffStep('idle'); setEffPlayer(''); setEffAmount('')
     setResult(''); setNotes('')
     setVillainPositions([]); setPositionsLocked(false)
     setStreetActions(BLANK_STREETS); setActiveStreet('preflop')
     clearPending()
-    setHeroCards([]); setVillainCards([]); setShowVillainCards(false)
+    setKeySpots([])
+    setHeroCards([]); setVillainHands({}); setActiveVillain(null); setShowVillainCards(false)
     setBoardCards({ flop: [], turn: [], river: [] })
     setSelectedBoardIdx(null)
-    setAllInPlayers({})
     setShowTell(false); setCategory(''); setSelectedPreset('')
     setDescription(''); setConfidence(3); setOutcome('correct')
   }
+
+  const discardDraft = () => { resetForm(); clearDraft(); setDraftBanner(false) }
 
   const handleSave = (andNext = false) => {
     const liveRead = (showTell && category && description.trim())
       ? { category, finding: description, confidence, outcome }
       : null
+    const savedVillainHands = pruneVillainHands(villainHands, villainPositions)
     const effStackValues = Object.values(effStacks).filter(v => v > 0)
     const minEffStack = effStackValues.length ? Math.min(...effStackValues) : 0
     logHand({
       position, heroStack: 0, effStack: minEffStack, effStacks,
-      numPlayers, villainPositions,
-      potSize: potBreakdown.total,
-      mainPot: potBreakdown.main,
-      sidePots: potBreakdown.sides,
-      heroCards, villainCards, boardCards,
-      streetActions, result, notes,
+      numPlayers, playersDealt, villainPositions,
+      straddle: straddleActive ? { seat: straddleSeat, amount: straddleAmount } : null,
+      potSize: potSettled.total,
+      mainPot: potSettled.main,
+      sidePots: potSettled.sides,
+      heroCards, villainCards: legacyVillainCards(savedVillainHands, villainPositions), villainHands: savedVillainHands, boardCards,
+      streetActions, keySpots: sortKeySpots(pruneKeySpots(keySpots, streetActions)), result, notes,
       liveRead,
     })
+    clearDraft(); setDraftBanner(false)
     if (andNext) resetForm()
     else navigate('dashboard')
   }
@@ -354,6 +434,14 @@ export default function HandLogger({ navigate }) {
         </button>
         <h1 className="text-xl font-bold text-white">Log Hand</h1>
       </div>
+
+      {draftBanner && savedDraft && (
+        <div className="mb-5 flex items-center gap-2 rounded-2xl border border-sky-500/40 bg-sky-500/10 px-3 py-2">
+          <p className="flex-1 text-xs text-sky-200">Picked up where you left off (saved {new Date(savedDraft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).</p>
+          <button onClick={discardDraft} className="text-xs font-semibold text-red-300 px-2 py-1 rounded-lg active:bg-red-500/20">Discard</button>
+          <button onClick={() => setDraftBanner(false)} className="text-xs font-semibold text-gray-300 px-2 py-1 rounded-lg active:bg-gray-700">OK</button>
+        </div>
+      )}
 
       <div className="space-y-5">
         <Field label="Your Hand">
@@ -376,8 +464,8 @@ export default function HandLogger({ navigate }) {
         </Field>
 
         <Field label="Your Position">
-          <div className="flex flex-wrap gap-2">
-            {POSITIONS.map(p => (
+          <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(4, tableSeats.length)}, minmax(0, 1fr))` }}>
+            {tableSeats.map(p => (
               <button key={p} onClick={() => {
                 setPosition(p)
                 setVillainPositions(v => v.filter(x => x !== p))
@@ -385,19 +473,23 @@ export default function HandLogger({ navigate }) {
                   const valid = new Set([p, ...villainPositions.filter(x => x !== p)])
                   return Object.fromEntries(Object.entries(es).filter(([k]) => valid.has(k)))
                 })
-                setEffStep('select')
+                setEffStep('idle')
                 setPositionsLocked(false)
                 setStreetActions(BLANK_STREETS)
               }}
-                className={`px-3 py-3 rounded-xl border text-sm font-semibold transition-colors
+                className={`w-full py-3 rounded-xl border text-sm font-semibold transition-colors
                   ${position === p ? `${POSITION_COLORS[p]} border-current` : 'bg-gray-800 border-gray-700 text-gray-400 active:bg-gray-700'}`}>
-                {p}
+                {positionLabel(p, playersDealt)}
               </button>
             ))}
           </div>
         </Field>
 
-        <Field label="Players in Hand">
+        <Field label="Players Dealt In">
+          <CountStepper value={playersDealt} min={MIN_PLAYERS_DEALT} max={MAX_PLAYERS_DEALT} onChange={changeDealt} />
+        </Field>
+
+        <Field label="Players Involved in the Action">
           <div className="flex items-center gap-3 bg-gray-800 border border-gray-700 rounded-xl px-3 py-3">
             <button onClick={() => changeNumPlayers(-1)} className="text-gray-400 active:text-white"><Minus size={16} /></button>
             <span className="flex-1 text-center text-white font-semibold">{numPlayers}</span>
@@ -405,22 +497,61 @@ export default function HandLogger({ navigate }) {
           </div>
         </Field>
 
+        {straddleSeats.length > 0 && (
+          <Field label="Straddle?">
+            <div className="grid grid-cols-2 gap-2">
+              {[false, true].map(v => (
+                <button key={String(v)} onClick={() => setStraddleOn(v)} disabled={positionsLocked}
+                  className={`py-3 rounded-xl border text-sm font-semibold transition-colors disabled:opacity-60
+                    ${straddleOn === v ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300' : 'bg-gray-800 border-gray-700 text-gray-400 active:bg-gray-700'}`}>
+                  {v ? 'Yes' : 'No'}
+                </button>
+              ))}
+            </div>
+            {straddleOn && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs text-gray-500">Straddle position</p>
+                <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(4, straddleSeats.length)}, minmax(0, 1fr))` }}>
+                  {straddleSeats.map(p => (
+                    <button key={p} onClick={() => setStraddleSeat(p)} disabled={positionsLocked}
+                      className={`w-full py-3 rounded-xl border text-sm font-semibold transition-colors disabled:opacity-60
+                        ${straddleSeat === p ? `${POSITION_COLORS[p]} border-current` : 'bg-gray-800 border-gray-700 text-gray-400 active:bg-gray-700'}`}>
+                      {p}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-gray-500">Straddle amount $</span>
+                  <input type="number" inputMode="numeric" value={straddleAmt} onChange={e => setStraddleAmt(e.target.value)} disabled={positionsLocked}
+                    className="w-28 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-emerald-600 disabled:opacity-60" />
+                  {straddleActor && !allPlayers.includes(straddleActor) && (
+                    <span className="text-[11px] text-gray-500">not in the hand: dead money</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </Field>
+        )}
+
         <Field label={`Villain Position${numPlayers > 2 ? 's' : ''} — ${villainPositions.length} of ${numPlayers - 1} selected`}>
-          <div className="flex flex-wrap gap-2">
-            {POSITIONS.filter(p => p !== position).map(p => {
+          <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(4, tableSeats.length)}, minmax(0, 1fr))` }}>
+            {tableSeats.map(p => {
+              const isHero     = p === position
               const isSelected = villainPositions.includes(p)
-              const canSelect  = isSelected || villainPositions.length < numPlayers - 1
+              const canSelect  = !isHero && (isSelected || villainPositions.length < numPlayers - 1)
               return (
                 <button key={p}
                   onClick={() => toggleVillainPosition(p)}
-                  disabled={positionsLocked || (!isSelected && !canSelect)}
-                  className={`px-3 py-2 rounded-xl border text-sm font-semibold transition-colors
-                    ${isSelected
+                  disabled={positionsLocked || isHero || (!isSelected && !canSelect)}
+                  className={`w-full py-3 rounded-xl border text-sm font-semibold transition-colors
+                    ${isHero
+                      ? 'bg-gray-900 border-gray-800 text-gray-700 cursor-default'
+                      : isSelected
                       ? `${POSITION_COLORS[p]} border-current`
                       : canSelect && !positionsLocked
                         ? 'bg-gray-800 border-gray-700 text-gray-400 active:bg-gray-700'
                         : 'bg-gray-800 border-gray-700 text-gray-700 opacity-40 cursor-default'}`}>
-                  {p}
+                  {positionLabel(p, playersDealt)}
                 </button>
               )
             })}
@@ -435,7 +566,7 @@ export default function HandLogger({ navigate }) {
           const totalPlayers   = allPlayersList.length
           if (totalPlayers < 2) return null
           return (
-            <Field label={`Effective Stack(s) — ${entriesCount} of ${totalPlayers}`}>
+            <Field label={`Effective Stack(s) (optional)${entriesCount ? ` — ${entriesCount}` : ''}`}>
               <div className="bg-gray-900 border border-gray-700 rounded-2xl p-3 space-y-3">
                 {entered.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
@@ -478,7 +609,7 @@ export default function HandLogger({ navigate }) {
                         className="px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 text-white active:bg-emerald-700 disabled:opacity-40">
                         Save
                       </button>
-                      <button onClick={() => { setEffPlayer(''); setEffAmount(''); setEffStep('select') }}
+                      <button onClick={() => { setEffPlayer(''); setEffAmount(''); setEffStep('idle') }}
                         className="px-3 py-2.5 rounded-xl text-sm font-semibold bg-gray-800 border border-gray-700 text-gray-300">
                         Cancel
                       </button>
@@ -486,26 +617,10 @@ export default function HandLogger({ navigate }) {
                   </div>
                 )}
 
-                {effStep === 'ask' && remaining.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="text-xs text-gray-400">Enter another effective stack?</p>
-                    <div className="flex gap-2">
-                      <button onClick={() => answerAnother(true)}
-                        className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 active:bg-emerald-600/30">
-                        Yes
-                      </button>
-                      <button onClick={() => answerAnother(false)}
-                        className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-gray-800 border border-gray-700 text-gray-300 active:bg-gray-700">
-                        No
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {effStep === 'done' && remaining.length > 0 && (
+                {effStep === 'idle' && remaining.length > 0 && (
                   <button onClick={() => setEffStep('select')}
                     className="w-full py-2 rounded-xl text-xs font-semibold bg-gray-800 border border-gray-700 text-gray-400 active:bg-gray-700">
-                    + Add another
+                    {entered.length === 0 ? '+ Add effective stack' : '+ Add another'}
                   </button>
                 )}
               </div>
@@ -632,17 +747,55 @@ export default function HandLogger({ navigate }) {
                       })()}
                     </div>
                   )}
+                  {!boardReady && (
+                    <div className="flex justify-end">
+                      <div className="shrink-0 text-right">
+                        {hasAllIns && potSettled.sides.length > 0 ? (
+                          <>
+                            <div className="text-[10px] text-gray-500 uppercase tracking-wider leading-none">Main</div>
+                            <div className="text-lg font-bold text-emerald-400">${potSettled.main}</div>
+                            {potSettled.sides.map((s, i) => (
+                              <div key={i}>
+                                <div className="text-[10px] text-gray-500 uppercase tracking-wider leading-none">Side {i + 1}</div>
+                                <div className="text-lg font-bold text-yellow-400">${s}</div>
+                              </div>
+                            ))}
+                          </>
+                        ) : (
+                          <>
+                            <div className="text-[10px] text-gray-500 uppercase tracking-wider leading-none">Pot</div>
+                            <div className="text-2xl font-bold text-emerald-400">${potSettled.total}</div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {streetState.runout && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200/90">
+                  {runoutMessage(activeStreet, boardReady)}
                 </div>
               )}
 
               {curActions.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 items-center">
-                  {curActions.map((a, i) => (
-                    <span key={i} className={`px-2 py-0.5 rounded border text-xs font-medium
-                      ${a.type === 'allin' ? 'bg-amber-600/30 text-amber-300 border-amber-500/50' : getActorCls(a.actor)}`}>
-                      {getActorLabel(a.actor)}: {a.type === 'allin' ? `ALL IN $${a.size}` : `${compoundLabel(curActions, i)}${a.size ? ` $${a.size}` : ''}`}
-                    </span>
-                  ))}
+                  {curActions.map((a, i) => {
+                    const starred = isKeySpot(keySpots, activeStreet, i)
+                    return (
+                      <span key={i} className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded border text-xs font-medium
+                        ${starred ? 'ring-1 ring-amber-400' : ''}
+                        ${a.type === 'allin' ? 'bg-amber-600/30 text-amber-300 border-amber-500/50' : getActorCls(a.actor)}`}>
+                        {getActorLabel(a.actor)}: {a.type === 'allin' ? `ALL IN $${a.size}` : `${compoundLabel(curActions, i)}${a.size ? ` $${a.size}` : ''}${a.allIn ? ' · all-in' : ''}`}
+                        <button onClick={() => setKeySpots(prev => toggleKeySpot(prev, activeStreet, i))}
+                          title={starred ? 'Unmark key spot' : 'Mark as the key spot to review'}
+                          className="p-1 -my-0.5 rounded active:bg-black/20">
+                          <Star size={13} className={starred ? 'text-amber-400 fill-amber-400' : 'text-gray-500'} />
+                        </button>
+                      </span>
+                    )
+                  })}
                   <button onClick={undoLast} className="ml-1 p-2 rounded-xl border border-gray-700 bg-gray-800 text-gray-500 active:bg-gray-700 active:text-gray-200">
                     <RotateCcw size={18} />
                   </button>
@@ -665,7 +818,13 @@ export default function HandLogger({ navigate }) {
                     <span className={`px-2 py-1 rounded border text-xs font-medium shrink-0 ${getActorCls(pendingActor)}`}>
                       {getActorLabel(pendingActor)}
                     </span>
-                    <span className="text-gray-400 text-sm capitalize">{pendingType}</span>
+                    <span className="text-gray-400 text-sm capitalize">{pendingType === 'allin' ? 'all in' : pendingType}</span>
+                    {Number.isFinite(streetState.maxTo) && (
+                      <span className="text-xs text-gray-500">max ${streetState.maxTo}</span>
+                    )}
+                    {pendingType === 'allin' && !Number.isFinite(streetState.maxTo) && (
+                      <span className="text-xs text-amber-300/80">enter the all-in amount</span>
+                    )}
                     {curActions.length === 0 && (
                       <button onClick={clearPending}
                         className="p-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-500 active:bg-gray-700 active:text-gray-200">
@@ -676,7 +835,7 @@ export default function HandLogger({ navigate }) {
                   {isPreflop ? (
                     <div className="grid grid-cols-6 gap-1">
                       {[2,3,4,5,8,10].map(mult => {
-                        const val = String(Math.round(preflopLastAgg * mult))
+                        const val = String(Math.min(Math.round(preflopLastAgg * mult), streetState.maxTo))
                         return (
                           <button key={mult}
                             onClick={() => setPendingSize(val)}
@@ -697,7 +856,7 @@ export default function HandLogger({ navigate }) {
                       ...validPresets.map(([pct, mult]) => ({
                         key: pct,
                         label: `${pct}%`,
-                        val: computedPot > 0 ? String(Math.round(computedPot * mult)) : ''
+                        val: computedPot > 0 ? String(Math.min(Math.round(computedPot * mult), streetState.maxTo)) : ''
                       }))
                     ]
                     return (
@@ -719,12 +878,12 @@ export default function HandLogger({ navigate }) {
                     <input
                       type="number" inputMode="numeric" value={pendingSize}
                       onChange={e => setPendingSize(e.target.value)}
-                      placeholder="custom"
+                      placeholder={pendingType === 'allin' ? 'all-in amount' : 'custom'}
                       className="w-48 bg-gray-800 border border-gray-700 rounded-xl px-3 py-3 text-white text-sm focus:outline-none focus:border-emerald-600"
                       autoFocus
                     />
                     <button onClick={() => commitAction(pendingType, pendingActor, pendingSize)}
-                      disabled={!pendingSize}
+                      disabled={!(Number(pendingSize) > 0) || (pendingType === 'allin' && !(Number(pendingSize) > (streetState.streetCommit[pendingActor] || 0)))}
                       className="px-8 py-3.5 bg-emerald-600 text-white text-xl font-bold rounded-xl disabled:opacity-40 disabled:cursor-not-allowed active:bg-emerald-700 ml-auto">
                       Add
                     </button>
@@ -748,10 +907,12 @@ export default function HandLogger({ navigate }) {
                     {streetState.availableActions.map(t => (
                       <button key={t} onClick={() => pickAction(t)}
                         className="flex-1 py-2.5 rounded-xl border bg-gray-800 border-gray-600 text-white text-sm font-semibold capitalize active:bg-gray-700">
-                        {t}
+                        {t === 'call' && streetState.toCall > 0
+                          ? `Call $${streetState.callAmount}${streetState.callAmount < streetState.toCall ? ' (all-in)' : ''}`
+                          : t}
                       </button>
                     ))}
-                    {!allInSet.has(streetState.currentActor) && (
+                    {streetState.canAllIn && (
                       <button onClick={() => pickAction('allin')}
                         className="py-2.5 px-3 rounded-xl border bg-amber-600/20 border-amber-500/50 text-amber-300 text-sm font-semibold active:bg-amber-600/40">
                         All In
@@ -891,19 +1052,74 @@ export default function HandLogger({ navigate }) {
         )}
 
         <div>
-          <button onClick={() => setShowVillainCards(v => !v)}
+          <button onClick={() => {
+              const open = !showVillainCards
+              setShowVillainCards(open)
+              if (open) setActiveVillain(a => a && villainPositions.includes(a) ? a : nextVillainNeedingCards(villainPositions, villainHands) || villainPositions[0] || null)
+            }}
             className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-medium transition-colors
               ${showVillainCards ? 'bg-purple-600/20 border-purple-500/40 text-purple-400' : 'bg-gray-800 border-gray-700 text-gray-500 active:bg-gray-700'}`}>
             {showVillainCards ? <EyeOff size={15} /> : <Eye size={15} />}
-            {showVillainCards ? 'Hide Villain Hand' : 'Add Villain Hand'}
+            {showVillainCards ? 'Hide Villain Hands' : `Add Villain Hand${villainPositions.length > 1 ? 's' : ''} (optional)`}
           </button>
           {showVillainCards && (
-            <div className="mt-3 w-full bg-gray-900 border border-gray-700 rounded-2xl p-3">
-              <CardPicker
-                cards={villainCards}
-                onChange={setVillainCards}
-                usedCards={allUsedCards}
-              />
+            <div className="mt-3 w-full bg-gray-900 border border-gray-700 rounded-2xl p-3 space-y-3">
+              {villainPositions.length === 0 ? (
+                <p className="text-xs text-gray-500">Select the villain position(s) above first, then enter each villain's hand here.</p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {villainPositions.map(p => {
+                      const cards = villainHands[p] || []
+                      const active = p === activeVillain
+                      return (
+                        <button key={p} onClick={() => setActiveVillain(p)}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-sm font-semibold transition-colors
+                            ${active ? 'border-purple-400 bg-purple-600/20 text-purple-300' : 'border-gray-700 bg-gray-800 text-gray-400 active:bg-gray-700'}`}>
+                          <span>{p}</span>
+                          {cards.length > 0 ? (
+                            <span className="flex gap-1">
+                              {cards.map((c, i) => {
+                                const suit = c.suit ? SUIT_BY_ID[c.suit] : null
+                                return <span key={i} className="text-white">{c.rank}<span className={suit?.cls || 'text-gray-500'}>{suit?.sym || '?'}</span></span>
+                              })}
+                            </span>
+                          ) : <span className="text-xs font-normal text-gray-600">add hand</span>}
+                          {isCompleteHand(cards) && <span className="text-emerald-400 text-xs">✓</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {activeVillain && villainPositions.includes(activeVillain) && (
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <p className="text-xs text-gray-500">Cards for <span className="text-white font-semibold">{activeVillain}</span> <span className="text-gray-600">· optional, skip if unknown</span></p>
+                        <button onClick={() => {
+                            const following = nextVillainNeedingCards(villainPositions, villainHands, activeVillain)
+                            if (following) setActiveVillain(following); else setShowVillainCards(false)
+                          }}
+                          className="px-3 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs font-semibold text-gray-300 active:bg-gray-700">
+                          {nextVillainNeedingCards(villainPositions, villainHands, activeVillain) ? 'Skip →' : 'Done'}
+                        </button>
+                      </div>
+                      <CardPicker
+                        key={activeVillain}
+                        cards={villainHands[activeVillain] || []}
+                        usedCards={[...heroCards, ...villainCardsExcept(villainHands, activeVillain), ...Object.values(boardCards).flat()]}
+                        onChange={cards => {
+                          const next = { ...villainHands, [activeVillain]: cards }
+                          setVillainHands(next)
+                          // One villain at a time: when this hand is finished, move on to the next one still missing cards.
+                          if (isCompleteHand(cards)) {
+                            const following = nextVillainNeedingCards(villainPositions, next, activeVillain)
+                            if (following) setActiveVillain(following)
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -957,6 +1173,32 @@ export default function HandLogger({ navigate }) {
           </div>
         )
       })()}
+    </div>
+  )
+}
+
+// Typeable number with − / + buttons. Typing commits as soon as the text is a valid number in range;
+// leaving the box (or pressing Enter) snaps anything else back to a valid value.
+function CountStepper({ value, min, max, onChange }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => { setText(String(value)) }, [value])
+  const settle = () => { const n = clampCount(text, min, max, value); onChange(n); setText(String(n)) }
+  const step = (d) => onChange(clampCount(value + d, min, max, value))
+  return (
+    <div className="flex items-center gap-3 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2">
+      <button onClick={() => step(-1)} disabled={value <= min} className="p-1 text-gray-400 active:text-white disabled:opacity-30"><Minus size={16} /></button>
+      <input
+        type="number" inputMode="numeric" min={min} max={max} value={text}
+        onChange={e => {
+          setText(e.target.value)
+          const n = Number(e.target.value)
+          if (e.target.value !== '' && Number.isInteger(n) && n >= min && n <= max) onChange(n)
+        }}
+        onBlur={settle}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        className="flex-1 min-w-0 bg-transparent text-center text-white font-semibold focus:outline-none"
+      />
+      <button onClick={() => step(+1)} disabled={value >= max} className="p-1 text-gray-400 active:text-white disabled:opacity-30"><Plus size={16} /></button>
     </div>
   )
 }

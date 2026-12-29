@@ -1,5 +1,7 @@
 export const PREFLOP_ORDER  = ['UTG', 'UTG+1', 'MP', 'HJ', 'CO', 'BTN', 'SB', 'BB']
 export const POSTFLOP_ORDER = ['SB', 'BB', 'UTG', 'UTG+1', 'MP', 'HJ', 'CO', 'BTN']
+// Heads-up the dealer (stored as SB) acts LAST after the flop, so the BB goes first.
+export const HEADS_UP_POSTFLOP_ORDER = ['BB', 'SB']
 
 // Parse a stakes string like "2/5", "2/5/10", or ".25/.50".
 // Returns { sb, bb, straddle } where straddle is 0 if not present.
@@ -33,8 +35,10 @@ export function getPreflopOrder(straddleActor) {
 
 // The actor with the largest blind/straddle posted — they get the "option" preflop
 // (check/raise instead of call/raise) when no one has raised.
+// If a straddle was posted by someone who is NOT in the hand, nobody has a free option: the BB
+// has to call up to the straddle like everyone else.
 export function getLastBlindActor(allPlayers, straddleActor) {
-  if (straddleActor && allPlayers.includes(straddleActor)) return straddleActor
+  if (straddleActor) return allPlayers.includes(straddleActor) ? straddleActor : null
   if (allPlayers.includes('BB')) return 'BB'
   return null
 }
@@ -47,33 +51,46 @@ export function getBlindCommitted(actor, { sb = 0, bb = 0, straddle = 0, straddl
   return 0
 }
 
+const STREETS = ['preflop', 'flop', 'turn', 'river']
+const AGGRESSIVE = new Set(['bet', 'raise', 'allin'])
+
+// Turn order / available action types for one street.
+//   alreadyFolded: players who folded on earlier streets.
+//   opts.allIn:    players who are all-in (before or during this street). They stay
+//                  in the hand but never act again; if fewer than two players can
+//                  still act there is nobody to bet against and the street is complete.
+// An `allin` action counts as aggression (it is a bet/raise); an all-in that does not
+// exceed the current bet is stored as a `call` instead, so type-based logic holds.
 export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = new Set(), opts = {}) {
-  const { straddleActor = null } = opts
-  const fullOrder = isPreflop ? getPreflopOrder(straddleActor) : POSTFLOP_ORDER
+  const { straddleActor = null, allIn = new Set(), headsUpTable = false } = opts
+  const fullOrder = isPreflop ? getPreflopOrder(straddleActor) : (headsUpTable ? HEADS_UP_POSTFLOP_ORDER : POSTFLOP_ORDER)
   const order = fullOrder.filter(p => allPlayers.includes(p))
 
   const foldedThisStreet = new Set(actions.filter(a => a.type === 'fold').map(a => a.actor))
   const foldedPlayers = new Set([...alreadyFolded, ...foldedThisStreet])
-  const activePlayers = order.filter(p => !foldedPlayers.has(p))
+  const livePlayers = order.filter(p => !foldedPlayers.has(p))
 
-  if (activePlayers.length <= 1) {
+  if (livePlayers.length <= 1) {
     return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
   }
+  const activePlayers = livePlayers.filter(p => !allIn.has(p))
 
   let lastAggressorIdx = -1
   for (let i = actions.length - 1; i >= 0; i--) {
-    if (actions[i].type === 'bet' || actions[i].type === 'raise') {
+    if (AGGRESSIVE.has(actions[i].type)) {
       lastAggressorIdx = i; break
     }
   }
 
   if (lastAggressorIdx === -1) {
+    if (activePlayers.length < 2) return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
     const acted = new Set(actions.filter(a => a.type === 'check' || a.type === 'call').map(a => a.actor))
     const nextPlayer = activePlayers.find(p => !acted.has(p))
     if (!nextPlayer) return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
     const lastBlindActor = getLastBlindActor(allPlayers, straddleActor)
+    // Preflop a player can fold unless they hold the free "option" (last blind/straddle, no raise).
     const availableActions = isPreflop
-      ? (nextPlayer === lastBlindActor ? ['check', 'raise'] : ['call', 'raise'])
+      ? (nextPlayer === lastBlindActor ? ['check', 'raise'] : ['fold', 'call', 'raise'])
       : ['check', 'bet']
     return { currentActor: nextPlayer, availableActions, isComplete: false, foldedPlayers }
   }
@@ -88,107 +105,216 @@ export function getStreetState(actions, allPlayers, isPreflop, alreadyFolded = n
 
   const nextPlayer = rotatedOrder.find(p => !actedAfterRaise.has(p))
   if (!nextPlayer) return { currentActor: null, availableActions: [], isComplete: true, foldedPlayers }
-  const raiseCount = actions.filter(a => a.type === 'bet' || a.type === 'raise').length
-  const availableActions = (isPreflop && raiseCount < 2) ? ['call', 'raise'] : ['fold', 'call', 'raise']
-  return { currentActor: nextPlayer, availableActions, isComplete: false, foldedPlayers }
+  return { currentActor: nextPlayer, availableActions: ['fold', 'call', 'raise'], isComplete: false, foldedPlayers }
 }
 
-export function computePot(streetActions, sb = 0, bb = 0, straddle = 0, straddleActor = null) {
-  let total = sb + bb + (straddleActor ? straddle : 0)
-  // Initial cost-to-call preflop is the straddle if posted, else BB.
-  let lastAgg = (straddleActor && straddle) ? straddle : bb
-  const blindCtx = { sb, bb, straddle, straddleActor }
-  ;(streetActions.preflop || []).forEach(a => {
-    const alreadyIn = getBlindCommitted(a.actor, blindCtx)
-    if (a.type === 'bet' || a.type === 'raise') {
-      total += (a.size || 0) - alreadyIn; lastAgg = a.size || 0
-    } else if (a.type === 'call') {
-      total += lastAgg - alreadyIn
-    }
-  })
-  ;['flop', 'turn', 'river'].forEach(street => {
-    let streetLastAgg = 0
-    ;(streetActions[street] || []).forEach(a => {
-      if (a.type === 'bet' || a.type === 'raise') {
-        total += (a.size || 0); streetLastAgg = a.size || 0
-      } else if (a.type === 'call') {
-        total += streetLastAgg
-      }
-    })
-  })
-  return total
+// Banner text for a street where nobody can bet any more (all-in run-out). It always names
+// the street being viewed, e.g. "...Enter the river card." on the river.
+const STREET_NAMES = { flop: 'flop', turn: 'turn', river: 'river' }
+export function runoutMessage(street, boardReady) {
+  if (street === 'preflop') return 'All-in — no more betting.'
+  if (!boardReady) {
+    const cards = street === 'flop' ? 'cards' : 'card'
+    return `All-in — no more betting. Enter the ${STREET_NAMES[street]} ${cards}.`
+  }
+  return street === 'river'
+    ? 'Board complete — no more betting. Pick the result below.'
+    : 'No more betting. Continue to the next street.'
 }
 
-export function computePots(streetActions, sb = 0, bb = 0, allInPlayers = {}, straddle = 0, straddleActor = null) {
-  // Build each player's total committed chips
-  const committed = {}
-  const addCommit = (actor, amount) => { committed[actor] = (committed[actor] || 0) + amount }
+// ── Chips, stack caps and pots ────────────────────────────────────────────────
+//
+// Conventions:
+//   • Every bet/raise/all-in `size` is a street total ("raise TO"): the chips that actor
+//     has in on THAT street after the action. A call needs no size (it matches the bet).
+//   • Stacks (`ctx.stacks`, from the "Effective Stack(s)" entry) are hard limits.
+//       Heads-up: the entered stack is the effective stack, so BOTH players are capped
+//       at the smallest entered stack — no more money can go in than that.
+//       Multiway: each entered player is capped at their own stack; players without an
+//       entry are treated as covering everyone.
+//   • A player whose total committed chips reach their cap is all-in: they stay in the
+//     hand, stop acting, and if fewer than two players can still act the remaining
+//     streets are a pure board run-out (no betting).
+//   • Chips nobody can match (uncalled excess) are returned, not counted in the pot.
 
-  // Seed blinds
-  if (sb > 0)                       addCommit('SB', sb)
-  if (bb > 0)                       addCommit('BB', bb)
-  if (straddleActor && straddle > 0) addCommit(straddleActor, straddle)
+export function computeCaps(players, stacks = {}) {
+  const known = players.filter(p => Number(stacks[p]) > 0)
+  const caps = {}
+  if (players.length === 2 && known.length > 0) {
+    const effective = Math.min(...known.map(p => Number(stacks[p])))
+    players.forEach(p => { caps[p] = effective })
+  } else {
+    players.forEach(p => { caps[p] = Number(stacks[p]) > 0 ? Number(stacks[p]) : Infinity })
+  }
+  return caps
+}
 
-  const blindCtx = { sb, bb, straddle, straddleActor }
-  let lastAgg = (straddleActor && straddle) ? straddle : bb
-  ;(streetActions.preflop || []).forEach(a => {
-    const alreadyIn = getBlindCommitted(a.actor, blindCtx)
-    if (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') {
-      const net = (a.size || 0) - alreadyIn; addCommit(a.actor, net); lastAgg = a.size || 0
-    } else if (a.type === 'call') {
-      addCommit(a.actor, lastAgg - alreadyIn)
+// Splits committed chips into main/side pots. `commit` = total chips per player,
+// `dead` = blinds posted by seats not in the hand (always in the main pot).
+function settlePots(commit, dead, folded, allIn, { refundUncalled = true } = {}) {
+  const adj = { ...commit }
+  let refund = 0
+  if (refundUncalled) {
+    const ranked = Object.entries(adj).sort((a, b) => b[1] - a[1])
+    if (ranked.length >= 2 && ranked[0][1] > ranked[1][1]) {
+      refund = ranked[0][1] - ranked[1][1]
+      adj[ranked[0][0]] -= refund
     }
-  })
-  ;['flop', 'turn', 'river'].forEach(street => {
-    let streetLastAgg = 0
-    ;(streetActions[street] || []).forEach(a => {
-      if (a.type === 'bet' || a.type === 'raise' || a.type === 'allin') {
-        addCommit(a.actor, a.size || 0); streetLastAgg = a.size || 0
-      } else if (a.type === 'call') {
-        addCommit(a.actor, streetLastAgg)
-      }
-    })
-  })
-
-  const players = Object.keys(committed)
-  if (!players.length) {
-    const seed = sb + bb + (straddleActor ? straddle : 0)
-    return { main: seed, sides: [], total: seed }
   }
-
-  // All-in levels sorted ascending
-  const allInAmounts = Object.entries(allInPlayers)
-    .map(([actor, amount]) => ({ actor, cap: amount }))
-    .sort((a, b) => a.cap - b.cap)
-
-  if (!allInAmounts.length) {
-    const total = Object.values(committed).reduce((s, v) => s + v, 0)
-    return { main: total, sides: [], total }
-  }
+  const levels = [...new Set(
+    Object.keys(adj).filter(p => allIn.has(p) && !folded.has(p)).map(p => adj[p])
+  )].filter(l => l > 0).sort((a, b) => a - b)
 
   const pots = []
-  let prevCap = 0
-  const remaining = { ...committed }
+  let prev = 0
+  levels.forEach(level => {
+    const slice = Object.values(adj).reduce((s, c) => s + Math.max(0, Math.min(c, level) - prev), 0)
+    if (slice > 0) pots.push(slice)
+    prev = level
+  })
+  const rest = Object.values(adj).reduce((s, c) => s + Math.max(0, c - prev), 0)
+  if (rest > 0) pots.push(rest)
+  if (!pots.length) pots.push(0)
+  pots[0] += dead
+  return { main: pots[0], sides: pots.slice(1), total: pots.reduce((s, v) => s + v, 0), refund }
+}
 
-  for (const { cap } of allInAmounts) {
-    const level = cap - prevCap
-    if (level <= 0) continue
-    let potAmount = 0
-    for (const p of players) {
-      const contrib = Math.min(remaining[p] || 0, level)
-      potAmount += contrib
-      remaining[p] = (remaining[p] || 0) - contrib
+// Replays every logged action and returns the full state of the hand.
+//   ctx: { players, sb, bb, straddle, straddleActor, stacks, headsUpTable }
+// Returns { caps, commit, folded, allIn, live, handOver, streets, pot, potLive }:
+//   streets[street] = getStreetState() result, refined with chip info:
+//       toCall / callAmount (capped by stack) / maxTo (largest legal street total) /
+//       canAllIn / streetBet / streetCommit / bettingPossible / runout
+//   pot     = settled pot (uncalled excess returned) — use for saving and for completed streets
+//   potLive = pot including any bet still waiting for a response — use while action is pending
+export function analyzeHand(streetActions = {}, ctx = {}) {
+  const { players = [], sb = 0, bb = 0, straddle = 0, straddleActor = null, stacks = {}, headsUpTable = false } = ctx
+  const caps = computeCaps(players, stacks)
+  const commit = Object.fromEntries(players.map(p => [p, 0]))
+  const folded = new Set()
+  const allIn = new Set()
+  let dead = 0
+
+  const blindSeats = [['SB', sb], ['BB', bb]]
+  if (straddleActor && straddle) blindSeats.push([straddleActor, straddle])
+
+  const streets = {}
+  STREETS.forEach(street => {
+    const actions = streetActions[street] || []
+    const isPre = street === 'preflop'
+    const startFolded = new Set(folded)
+    const startAllIn = new Set(allIn)
+    const liveAtStart = players.filter(p => !folded.has(p))
+    const actorsAtStart = liveAtStart.filter(p => !allIn.has(p))
+    const bettingPossible = liveAtStart.length >= 2 && actorsAtStart.length >= 2
+    const runout = liveAtStart.length >= 2 && actorsAtStart.length < 2
+
+    const sc = Object.fromEntries(players.map(p => [p, 0]))   // chips in on this street
+    let bet = 0                                               // highest street total so far
+    if (isPre) {
+      blindSeats.forEach(([seat, amt]) => {
+        if (players.includes(seat)) { sc[seat] += amt; commit[seat] += amt } else dead += amt
+      })
+      bet = (straddleActor && straddle) ? straddle : bb
     }
-    pots.push(potAmount)
-    prevCap = cap
+
+    actions.forEach(a => {
+      const p = a.actor
+      if (!(p in commit)) return
+      const rem = caps[p] - commit[p]
+      if (a.type === 'fold') { folded.add(p); return }
+      if (a.type === 'check') return
+      if (a.type === 'call') {
+        // A call normally matches the bet. A call with a recorded size (all-in for less) only puts in
+        // that street total, which is what lets an un-stacked short all-in call work.
+        let pay = Math.min(Math.max(0, bet - sc[p]), rem)
+        if (a.size != null && a.size !== '') pay = Math.min(pay, Math.max(0, Number(a.size) - sc[p]))
+        sc[p] += pay; commit[p] += pay
+        if (a.allIn || (Number.isFinite(caps[p]) && commit[p] >= caps[p])) allIn.add(p)
+        return
+      }
+      // bet / raise / allin — `size` is the street total
+      let to = (a.size != null && a.size !== '') ? Number(a.size) : (a.type === 'allin' ? sc[p] + rem : bet)
+      if (!Number.isFinite(to)) to = sc[p]
+      to = Math.min(Math.max(to, sc[p]), sc[p] + rem)
+      const pay = to - sc[p]
+      sc[p] += pay; commit[p] += pay
+      if (to > bet) bet = to
+      if (a.type === 'allin' || a.allIn || (Number.isFinite(caps[p]) && commit[p] >= caps[p])) allIn.add(p)
+    })
+
+    let status = bettingPossible
+      ? getStreetState(actions, players, isPre, startFolded, { straddleActor, headsUpTable, allIn: new Set(allIn) })
+      : { currentActor: null, availableActions: [], isComplete: true, foldedPlayers: new Set(folded) }
+
+    let detail = { toCall: 0, callAmount: 0, maxTo: Infinity, canAllIn: false }
+    if (status.currentActor) {
+      const actor = status.currentActor
+      const rem = caps[actor] - commit[actor]
+      const toCall = Math.max(0, bet - sc[actor])
+      const othersBehind = players.some(p => p !== actor && !folded.has(p) && !allIn.has(p))
+      // A bet/raise only makes sense if someone behind can respond and the actor has chips beyond the call.
+      const canRaise = othersBehind && rem > toCall
+      status = {
+        ...status,
+        availableActions: canRaise ? status.availableActions : status.availableActions.filter(t => t !== 'raise' && t !== 'bet'),
+      }
+      // With a known stack, All In is only offered when it would be a real bet/raise (a call that
+      // uses the last chips is already an all-in call). With no stack entered it is always available
+      // so a short all-in call can still be recorded by typing the amount.
+      detail = { toCall, callAmount: Math.min(toCall, rem), maxTo: sc[actor] + rem, canAllIn: Number.isFinite(caps[actor]) ? canRaise : true }
+    }
+
+    streets[street] = { ...status, ...detail, streetBet: bet, streetCommit: sc, bettingPossible, runout, startFolded, startAllIn }
+  })
+
+  const live = players.filter(p => !folded.has(p))
+  return {
+    caps, commit, folded, allIn, dead, live,
+    handOver: live.length <= 1,
+    streets,
+    pot: settlePots(commit, dead, folded, allIn),
+    potLive: settlePots(commit, dead, folded, allIn, { refundUncalled: false }),
   }
+}
 
-  // Remaining chips form the last side pot (players not all-in)
-  const leftover = Object.values(remaining).reduce((s, v) => s + v, 0)
-  if (leftover > 0) pots.push(leftover)
+// Turns a UI choice into the action to record, given the current street status from
+// analyzeHand().streets[street]. Entered stacks are hard limits: a size past the actor's
+// stack is clamped and recorded as an all-in; a call for more than they have left is
+// recorded as an all-in call for what they can cover (size = their street total).
+//
+// An all-in always needs an amount (its street total): with a known stack it defaults to
+// the whole stack, but with no stack entered the amount must be typed. Returns null when
+// an all-in has no valid amount (nothing to add beyond what the player already has in).
+export function buildAction(st, type, actor, size) {
+  const already = st.streetCommit?.[actor] || 0
+  if (type === 'allin') {
+    const typed = Number(size)
+    const amount = typed > 0 ? typed : (Number.isFinite(st.maxTo) ? st.maxTo : 0)
+    if (!(amount > already)) return null
+    size = amount
+  }
+  if (type === 'call') {
+    const short = st.callAmount < st.toCall
+    const exhausts = Number.isFinite(st.maxTo) && already + st.callAmount >= st.maxTo
+    return (short || exhausts)
+      ? { actor, type: 'call', size: already + st.callAmount, allIn: true }
+      : { actor, type: 'call', size: null }
+  }
+  if (type === 'bet' || type === 'raise' || type === 'allin') {
+    const to = Math.min(Number(size) || 0, st.maxTo)
+    const reachesCap = Number.isFinite(st.maxTo) && to >= st.maxTo
+    if (type === 'allin' && to <= st.streetBet) return { actor, type: 'call', size: to, allIn: true }
+    return { actor, type: (type === 'allin' || reachesCap) ? 'allin' : type, size: to }
+  }
+  return { actor, type, size: null }
+}
 
-  const total = pots.reduce((s, v) => s + v, 0)
-  return { main: pots[0] || 0, sides: pots.slice(1), total }
+// Pot size from raw actions alone (players inferred from who acted). Seats that never act
+// still count as dead blinds. Prefer analyzeHand() when stacks/players are known.
+export function computePot(streetActions, sb = 0, bb = 0, straddle = 0, straddleActor = null) {
+  const players = [...new Set(STREETS.flatMap(s => (streetActions[s] || []).map(a => a.actor)))]
+  return analyzeHand(streetActions, { players, sb, bb, straddle, straddleActor }).potLive.total
 }
 
 export function getNextActions(actions) {

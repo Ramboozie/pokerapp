@@ -10,10 +10,10 @@ import {
 describe('getStreetState', () => {
   const players3 = ['UTG', 'BTN', 'BB']  // preflop order: UTG, BTN, BB
 
-  it('preflop: UTG acts first — only call/raise available (no fold yet)', () => {
+  it('preflop: UTG acts first — fold/call/raise available', () => {
     const { currentActor, availableActions, isComplete } = getStreetState([], players3, true)
     expect(currentActor).toBe('UTG')
-    expect(availableActions).toEqual(['call', 'raise'])
+    expect(availableActions).toEqual(['fold', 'call', 'raise'])
     expect(isComplete).toBe(false)
   })
 
@@ -27,11 +27,11 @@ describe('getStreetState', () => {
     expect(availableActions).toEqual(['check', 'raise'])
   })
 
-  it('preflop: after first raise, BTN still gets call/raise (no fold yet)', () => {
+  it('preflop: after first raise, BTN gets fold/call/raise', () => {
     const actions = [{ actor: 'UTG', type: 'raise', size: 20 }]
     const { currentActor, availableActions } = getStreetState(actions, players3, true)
     expect(currentActor).toBe('BTN')
-    expect(availableActions).toEqual(['call', 'raise'])
+    expect(availableActions).toEqual(['fold', 'call', 'raise'])
   })
 
   it('preflop: after UTG bets and BTN folds, BB acts next', () => {
@@ -246,7 +246,7 @@ describe('formatStreetSeq', () => {
       { actor: 'H', type: 'bet', size: 50 },
       { actor: 'V', type: 'call' },
     ]
-    expect(formatStreetSeq(actions)).toBe('H:bet(50) V:call')
+    expect(formatStreetSeq(actions)).toBe('H:bet 50 V:call 50')
   })
 
   it('formats a 3-bet sequence', () => {
@@ -255,7 +255,7 @@ describe('formatStreetSeq', () => {
       { actor: 'V', type: 'raise', size: 60 },
       { actor: 'H', type: 'raise', size: 180 },
     ]
-    expect(formatStreetSeq(actions)).toBe('H:bet(20) V:3-bet(60) H:4-bet(180)')
+    expect(formatStreetSeq(actions)).toBe('H:bet 20 V:raise 60 H:3-bet 180')
   })
 
   it('formats actions with no size', () => {
@@ -327,7 +327,7 @@ describe('getStreetState with straddle (2/5/10)', () => {
   it('first to act preflop is UTG+1 / next position after straddler (BTN here)', () => {
     const { currentActor, availableActions } = getStreetState([], players, true, new Set(), opts)
     expect(currentActor).toBe('BTN')
-    expect(availableActions).toEqual(['call', 'raise'])
+    expect(availableActions).toEqual(['fold', 'call', 'raise'])
   })
 
   it('BB does NOT get the option (must call up to straddle or raise)', () => {
@@ -337,7 +337,7 @@ describe('getStreetState with straddle (2/5/10)', () => {
     ]
     const { currentActor, availableActions } = getStreetState(actions, players, true, new Set(), opts)
     expect(currentActor).toBe('BB')
-    expect(availableActions).toEqual(['call', 'raise'])
+    expect(availableActions).toEqual(['fold', 'call', 'raise'])
   })
 
   it('UTG (straddle) acts last and gets check/raise option when no raise', () => {
@@ -366,7 +366,7 @@ describe('getStreetState with straddle (2/5/10)', () => {
     const actions = [{ actor: 'BTN', type: 'raise', size: 30 }]
     const { currentActor, availableActions } = getStreetState(actions, players, true, new Set(), opts)
     expect(currentActor).toBe('SB')
-    expect(availableActions).toEqual(['call', 'raise'])
+    expect(availableActions).toEqual(['fold', 'call', 'raise'])
   })
 
   it('after a raise that everyone calls, UTG can still act and gets fold/call/raise (it was raised over their straddle)', () => {
@@ -377,7 +377,7 @@ describe('getStreetState with straddle (2/5/10)', () => {
     ]
     const { currentActor, availableActions } = getStreetState(actions, players, true, new Set(), opts)
     expect(currentActor).toBe('UTG')
-    expect(availableActions).toEqual(['call', 'raise'])
+    expect(availableActions).toEqual(['fold', 'call', 'raise'])
   })
 })
 

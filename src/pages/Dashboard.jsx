@@ -1,6 +1,8 @@
 import { CreditCard, StopCircle, PlayCircle, ChevronRight } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { TELL_CATEGORY_COLOR, RESULT_STYLES } from '../constants/gameConstants.js'
+import { gameStyleLabel } from '../utils/gameStyle.js'
+import { useBackup, BackupReminder } from '../components/DataSafety.jsx'
 
 function formatDuration(startedAt) {
   const ms = Date.now() - new Date(startedAt).getTime()
@@ -15,6 +17,7 @@ function formatTime(iso) {
 
 export default function Dashboard({ navigate }) {
   const { activeSession, getSessionHands, sessionPnL, endSession, sessions } = usePoker()
+  const backup = useBackup()
 
   if (!activeSession) {
     const recent = [...sessions]
@@ -31,6 +34,8 @@ export default function Dashboard({ navigate }) {
           <h1 className="text-2xl font-bold text-white tracking-tight">Poker Notes</h1>
           <p className="text-gray-500 text-sm mt-1">Live session tracker</p>
         </div>
+
+        <BackupReminder backup={backup} />
 
         <button
           onClick={() => navigate('session-setup')}
@@ -106,7 +111,7 @@ export default function Dashboard({ navigate }) {
             {activeSession.stakes} {activeSession.gameType}
             {activeSession.venue ? ` · ${activeSession.venue}` : ''}
           </h2>
-          <p className="text-gray-500 text-sm">{formatDuration(activeSession.startedAt)}</p>
+          <p className="text-gray-500 text-sm">{formatDuration(activeSession.startedAt)}{activeSession.gameStyle?.length ? ` · ${gameStyleLabel(activeSession.gameStyle)}` : ''}</p>
         </div>
         <button
           onClick={() => navigate('end-session')}

@@ -1,9 +1,12 @@
-import { ChevronRight, Trash2, Download, Upload, FileSpreadsheet } from 'lucide-react'
+import { ChevronRight, Trash2, Download, Upload, FilePlus, FileSpreadsheet } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { CSV_HEADER, buildSessionRows, downloadCSV } from '../utils/csvExport.js'
-
-const STORAGE_KEY = 'poker-notes-v1'
+import { STORAGE_KEY, recordBackup, localDateStamp } from '../utils/backup.js'
+import { useBackup, DataSafetyCard } from '../components/DataSafety.jsx'
+import { MergePreview, UndoBar } from '../components/ImportPanels.jsx'
+import { parseBackupText, planMerge, applyMerge, isNothingNew, describeReplace, replaceConfirmText } from '../utils/mergeBackup.js'
+import { saveSnapshot, getSnapshot, dropSnapshot, undoToSnapshot } from '../utils/restoreSnapshot.js'
 
 function formatDate(iso) {
   return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
@@ -22,10 +25,14 @@ function formatDuration(startedAt, endedAt, manualMinutes = null) {
 }
 
 export default function History({ navigate }) {
-  const { sessions, getSessionHands, sessionPnL, deleteSession, activeSessionId } = usePoker()
+  const { sessions, hands, tells, getSessionHands, sessionPnL, deleteSession, activeSessionId } = usePoker()
   const restoreRef = useRef(null)
+  const mergeRef = useRef(null)
+  const [mergePlan, setMergePlan] = useState(null)
+  const [snapshot, setSnapshot] = useState(getSnapshot)
   const [confirmingSessionId, setConfirmingSessionId] = useState(null)
   const [confirmingBackup, setConfirmingBackup] = useState(false)
+  const backup = useBackup()
 
   const handleExportAllCSV = () => {
     const sorted = [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt))
@@ -34,42 +41,56 @@ export default function History({ navigate }) {
       const sessionHands = getSessionHands(s.id)
       rows.push(...buildSessionRows(s, sessionHands))
     })
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = localDateStamp()
     downloadCSV(rows, `poker-notes-all-sessions-${stamp}.csv`)
   }
 
-  const handleBackup = () => {
-    const data = localStorage.getItem(STORAGE_KEY) || '{}'
-    const blob = new Blob([data], { type: 'application/json' })
-    const url  = URL.createObjectURL(blob)
-    const a    = document.createElement('a')
-    a.href     = url
-    a.download = `poker-notes-backup-${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
+  const currentState = () => ({ sessions, hands, tells, activeSessionId })
 
-  const handleRestore = (e) => {
+  // Reads the chosen backup file, then hands its parsed contents to `onData`.
+  const readBackupFile = (e, onData) => {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file) return
     const reader = new FileReader()
     reader.onload = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.target.result)
-        if (!parsed.sessions || !parsed.hands) {
-          alert('Invalid backup file.')
-          return
-        }
-        if (confirm(`Restore ${parsed.sessions.length} sessions and ${parsed.hands.length} hands? This will replace your current data.`)) {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed))
-          window.location.reload()
-        }
-      } catch {
-        alert('Could not read backup file.')
-      }
+      const { data, error } = parseBackupText(String(ev.target.result))
+      if (error) { alert(error); return }
+      onData(data)
     }
+    reader.onerror = () => alert('Could not read that file.')
     reader.readAsText(file)
-    e.target.value = ''
+  }
+
+  // Keeps a copy of the current data first. If the browser has no room for it, the user decides.
+  const safetyCopyOrAsk = (reason) =>
+    saveSnapshot(reason) || confirm('Could not save a safety copy of your current data (storage is nearly full). Continue anyway?')
+
+  // Restore: REPLACES everything with the file.
+  const handleRestore = (e) => readBackupFile(e, (data) => {
+    if (!confirm(replaceConfirmText(describeReplace(currentState(), data)))) return
+    if (!safetyCopyOrAsk('restore')) return
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+    recordBackup(data.hands.length)
+    window.location.reload()
+  })
+
+  // Add from backup: keeps everything here and adds what the file has that you do not.
+  const handleAddFromBackup = (e) => readBackupFile(e, (data) => {
+    const plan = planMerge(currentState(), data)
+    if (isNothingNew(plan)) { alert(`Nothing new to add. Everything in this file (${data.sessions.length} sessions) is already here.`); return }
+    setMergePlan(plan)
+  })
+
+  const confirmMerge = () => {
+    if (!safetyCopyOrAsk('merge')) return
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(applyMerge(currentState(), mergePlan)))
+    window.location.reload()
+  }
+
+  const handleUndo = () => {
+    if (!confirm(`Go back to your data from before the last ${snapshot.reason === 'merge' ? 'add from backup' : snapshot.reason}? That is ${snapshot.sessions} sessions and ${snapshot.hands} hands. What you have now is kept as a safety copy, so you can switch back.`)) return
+    if (undoToSnapshot()) window.location.reload()
   }
 
   const sorted = [...sessions].sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))
@@ -87,7 +108,7 @@ export default function History({ navigate }) {
           {confirmingBackup ? (
             <div className="flex items-center gap-2 bg-gray-800 border border-gray-700 px-3 py-2 rounded-xl">
               <span className="text-gray-400 text-xs">Back up all sessions?</span>
-              <button onClick={() => { handleBackup(); setConfirmingBackup(false) }} className="text-emerald-400 text-xs font-semibold px-1 active:text-emerald-300">Yes</button>
+              <button onClick={() => { backup.run(); setConfirmingBackup(false) }} className="text-emerald-400 text-xs font-semibold px-1 active:text-emerald-300">Yes</button>
               <button onClick={() => setConfirmingBackup(false)} className="text-gray-400 text-xs font-semibold px-1 active:text-gray-300">No</button>
             </div>
           ) : (
@@ -103,8 +124,19 @@ export default function History({ navigate }) {
             Restore
           </button>
           <input ref={restoreRef} type="file" accept=".json" className="hidden" onChange={handleRestore} />
+          <button onClick={() => mergeRef.current?.click()}
+            className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium px-3 py-2 rounded-xl active:bg-gray-700">
+            <FilePlus size={13} />
+            Add from backup
+          </button>
+          <input ref={mergeRef} type="file" accept=".json" className="hidden" onChange={handleAddFromBackup} />
         </div>
       </div>
+
+      <DataSafetyCard backup={backup} />
+
+      {mergePlan && <MergePreview plan={mergePlan} onConfirm={confirmMerge} onCancel={() => setMergePlan(null)} />}
+      <UndoBar snapshot={snapshot} onUndo={handleUndo} onDismiss={() => { dropSnapshot(); setSnapshot(null) }} />
 
       {sorted.length === 0 && (
         <div className="text-center py-16 text-gray-600">

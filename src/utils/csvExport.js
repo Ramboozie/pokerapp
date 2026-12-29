@@ -1,14 +1,16 @@
 // Shared CSV-export helpers. Used for per-session and combined (all-sessions) exports.
 import { compoundLabel, formatStreetSeq, impliedSize } from './pokerUtils.js'
+import { sortKeySpots } from './keySpots.js'
+import { saveTextFile } from './fileExport.js'
 
 const STREETS = ['preflop', 'flop', 'turn', 'river']
 
 export const CSV_HEADER = [
-  'ROOM', 'STAKES', 'SESSION_NOTES', 'SESSION_END_NOTES',
+  'ROOM', 'STAKES', 'GAME_STYLE', 'SESSION_NOTES', 'SESSION_END_NOTES',
   'HAND #',
   'DATE', 'TIME',
-  'HERO', 'VILLAIN',
-  'HERO_POS', 'VILLAIN_POS', 'EFF_STACK', 'PLAYERS',
+  'HERO', 'VILLAIN', 'VILLAIN_HANDS',
+  'HERO_POS', 'VILLAIN_POS', 'EFF_STACK', 'PLAYERS', 'PLAYERS_DEALT', 'STRADDLE_POS', 'STRADDLE_AMT',
   'SEQ_PREFLOP',
   'FLOP_BOARD', 'BOARD_TEXTURE', 'SEQ_FLOP',
   'TURN_BOARD', 'SEQ_TURN',
@@ -19,14 +21,14 @@ export const CSV_HEADER = [
   'BLUFF_ATTEMPT', 'BLUFF_SUCCESS',
   'WENT_TO_SHOWDOWN',
   'NOTES',
-  'HERO_LINE',
+  'HERO_LINE', 'KEY_SPOTS',
   'HERO_PREFLOP', 'HERO_FLOP', 'HERO_TURN', 'HERO_RIVER',
   'VILLAIN_PREFLOP', 'VILLAIN_FLOP', 'VILLAIN_TURN', 'VILLAIN_RIVER',
   'POT_TOTAL', 'MAIN_POT', 'SIDE_POTS',
   'TELL_CATEGORY', 'TELL_FINDING', 'TELL_CONFIDENCE', 'TELL_OUTCOME',
 ]
 
-const fmtCard  = c => c ? `${c.rank}${c.suit}` : ''
+const fmtCard  = c => c ? `${c.rank}${c.suit || '?'}` : ''
 const fmtCards = arr => (arr || []).map(fmtCard).join(' ')
 const q        = s => `"${(s || '').toString().replace(/"/g, '""')}"`
 const nz       = v => (v === 0 || v == null || v === '') ? '' : v
@@ -37,7 +39,10 @@ const isBluff      = r => r === 'bluff-success' || r === 'bluff-fail'
 const bluffSuccess = r => r === 'bluff-success'
 const wentShowdown = r => r === 'won' || r === 'lost' || r === 'chopped'
 
-const formatTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+// Fixed formats (not the phone's regional settings) so CSVs from any device line up: 2026-12-12 and 14:05.
+const pad2 = n => String(n).padStart(2, '0')
+export const formatDateISO = iso => { const d = new Date(iso); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}` }
+const formatTime = iso => { const d = new Date(iso); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}` }
 
 function boardTexture(flop) {
   if (!flop || flop.length < 3) return ''
@@ -87,6 +92,20 @@ function villainSeq(actions, heroPos, opts) {
     .join(' ')
 }
 
+// Starred actions as text, e.g. "river BB:call 120 | turn BTN:bet 60".
+function keySpotText(sa, keySpots, bb) {
+  return sortKeySpots(keySpots)
+    .map(({ street, index }) => {
+      const acts = sa[street] || []
+      const a = acts[index]
+      if (!a) return null
+      const sz = impliedSize(acts, index, { isPreflop: street === 'preflop', bb })
+      return `${street} ${a.actor}:${compoundLabel(acts, index)}${sz ? ` ${sz}` : ''}`
+    })
+    .filter(Boolean)
+    .join(' | ')
+}
+
 // Builds CSV rows (excluding header) for a single session's hands.
 export function buildSessionRows(session, hands) {
   const stakeParts = (session.stakes || '').split('/').map(Number)
@@ -109,17 +128,22 @@ export function buildSessionRows(session, hands) {
     return [
       q(session.venue    || ''),
       q(session.stakes   || ''),
+      q((session.gameStyle || []).join(' / ')),
       q(session.notes    || ''),
       q(session.endNotes || ''),
       handNum,
-      new Date(h.timestamp).toLocaleDateString([], { year: 'numeric', month: '2-digit', day: '2-digit' }),
+      formatDateISO(h.timestamp),
       formatTime(h.timestamp),
       fmtCards(h.heroCards),
       fmtCards(h.villainCards),
+      q(Object.entries(h.villainHands || {}).filter(([, c]) => c?.length).map(([pos, c]) => `${pos}:${fmtCards(c)}`).join(' | ')),
       pos,
       (h.villainPositions || []).join(' '),
       nz(h.effStack),
       h.numPlayers,
+      nz(h.playersDealt),
+      h.straddle?.seat || '',
+      nz(h.straddle?.amount),
       q(formatStreetSeq(sa.preflop || [], pos, { isPreflop: true, bb })),
       fmtCards(bc.flop), boardTexture(bc.flop), q(formatStreetSeq(sa.flop  || [], pos)),
       fmtCard(bc.turn?.[0]),  q(formatStreetSeq(sa.turn  || [], pos)),
@@ -134,6 +158,7 @@ export function buildSessionRows(session, hands) {
       r ? (wentShowdown(r) ? 1 : 0) : '',
       q(h.notes),
       q(heroLine(sa, pos)),
+      q(keySpotText(sa, h.keySpots, bb)),
       ...STREETS.map(s => q(heroSeq(sa[s] || [], pos, { isPreflop: s === 'preflop', bb }))),
       ...STREETS.map(s => q(villainSeq(sa[s] || [], pos, { isPreflop: s === 'preflop', bb }))),
       nz(h.potSize),
@@ -147,14 +172,7 @@ export function buildSessionRows(session, hands) {
   })
 }
 
-// Triggers a CSV download.
+// Saves the CSV: share sheet on phones, normal download elsewhere. Resolves to 'shared' | 'downloaded' | 'cancelled'.
 export function downloadCSV(rows, filename) {
-  const csv  = rows.map(r => r.join(',')).join('\n')
-  const blob = new Blob([csv], { type: 'text/csv' })
-  const url  = URL.createObjectURL(blob)
-  const a    = document.createElement('a')
-  a.href     = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
+  return saveTextFile(filename, 'text/csv', rows.map(r => r.join(',')).join('\n'))
 }

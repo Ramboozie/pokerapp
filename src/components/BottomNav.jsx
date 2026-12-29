@@ -19,8 +19,8 @@ export default function BottomNav({ page, navigate }) {
   }
 
   return (
-    <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] bg-gray-900 border-t border-gray-800 flex z-50"
-         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+    <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full bg-gray-900 border-t border-gray-800 flex z-50"
+         style={{ maxWidth: 'var(--app-max-width, 480px)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
       {TABS.map(({ id, label, Icon }) => {
         const isActive = page === id
         const isDisabled = id === 'hand' && !activeSession

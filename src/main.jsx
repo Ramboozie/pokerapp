@@ -2,6 +2,11 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
 import './index.css'
+import { loadPreviewWidth, applyPreviewWidth } from './utils/previewWidth.js'
+import { requestPersistence } from './utils/storageHealth.js'
+
+applyPreviewWidth(loadPreviewWidth())
+requestPersistence()
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

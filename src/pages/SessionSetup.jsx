@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { X } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { STAKES_PRESETS } from '../constants/gameConstants.js'
+import { GAME_STYLES, toggleGameStyle } from '../utils/gameStyle.js'
 
 export default function SessionSetup({ navigate }) {
   const { startSession } = usePoker()
@@ -9,13 +10,14 @@ export default function SessionSetup({ navigate }) {
   const [customStakes, setCustomStakes] = useState('')
   const [venue, setVenue] = useState('')
   const [notes, setNotes] = useState('')
+  const [gameStyle, setGameStyle] = useState([])
 
   const isCustom = stakes === 'custom'
   const finalStakes = isCustom ? customStakes : stakes
 
   const handleStart = () => {
     if (!finalStakes) return
-    startSession({ gameType: 'NLH', stakes: finalStakes, venue, notes })
+    startSession({ gameType: 'NLH', stakes: finalStakes, gameStyle, venue, notes })
     navigate('dashboard')
   }
 
@@ -49,6 +51,15 @@ export default function SessionSetup({ navigate }) {
               className="mt-2 w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-600 focus:outline-none focus:border-emerald-600"
             />
           )}
+        </Field>
+
+        <Field label="Game Style (optional)">
+          <div className="flex flex-wrap gap-2">
+            {GAME_STYLES.map(g => (
+              <Chip key={g.id} label={g.label} selected={gameStyle.includes(g.id)} onSelect={() => setGameStyle(s => toggleGameStyle(s, g.id))} />
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-gray-600">How the game is playing. Pick any that fit.</p>
         </Field>
 
         <Field label="Venue (optional)">
