@@ -9,6 +9,7 @@ import { analyzeHand, buildAction, compoundLabel, computePot, parseStakes, runou
 import CardPicker from '../components/CardPicker.jsx'
 import { isKeySpot, toggleKeySpot, pruneKeySpots, sortKeySpots } from '../utils/keySpots.js'
 import { loadDraft, saveDraft, clearDraft } from '../utils/handDraft.js'
+import { suggestAmount, cleanAmount, hasAmount, amountKind } from '../utils/handAmount.js'
 import { isCompleteHand, pruneVillainHands, legacyVillainCards, nextVillainNeedingCards, villainCardsExcept } from '../utils/villainHands.js'
 import { clampCount, DEFAULT_PLAYERS_DEALT, MIN_PLAYERS_DEALT, MAX_PLAYERS_DEALT } from '../utils/counts.js'
 import { positionsForTable, positionLabel, isHeadsUpTable, straddleSeatsForTable, defaultStraddleSeat } from '../utils/tablePositions.js'
@@ -53,6 +54,7 @@ export default function HandLogger({ navigate }) {
   const [effPlayer, setEffPlayer]   = useState('')
   const [effAmount, setEffAmount]   = useState('')
   const [result, setResult]         = useState(d.result ?? '')
+  const [amount, setAmount]         = useState(d.amount ?? '')   // optional net win / loss in $, see utils/handAmount.js
   const [notes, setNotes]           = useState(d.notes ?? '')
 
   const [villainPositions, setVillainPositions] = useState(d.villainPositions ?? [])
@@ -86,7 +88,7 @@ export default function HandLogger({ navigate }) {
 
   // Save the in-progress hand shortly after every change, and immediately when the app is hidden or closed.
   const draftFields = {
-    position, numPlayers, playersDealt, straddleOn, straddleSeat, straddleAmt, effStacks, result, notes,
+    position, numPlayers, playersDealt, straddleOn, straddleSeat, straddleAmt, effStacks, result, amount, notes,
     villainPositions, positionsLocked, streetActions, activeStreet, heroCards, villainHands, showVillainCards,
     boardCards, keySpots, showTell, category, selectedPreset, description, confidence, outcome,
   }
@@ -389,7 +391,7 @@ export default function HandLogger({ navigate }) {
     setPosition(''); setNumPlayers(2); setPlayersDealt(DEFAULT_PLAYERS_DEALT)
     setStraddleOn(stakesInit.straddle > 0); setStraddleSeat(defaultStraddleSeat(DEFAULT_PLAYERS_DEALT)); setStraddleAmt(String(stakesInit.straddle || stakesInit.bb * 2 || ''))
     setEffStacks({}); setEffStep('idle'); setEffPlayer(''); setEffAmount('')
-    setResult(''); setNotes('')
+    setResult(''); setAmount(''); setNotes('')
     setVillainPositions([]); setPositionsLocked(false)
     setStreetActions(BLANK_STREETS); setActiveStreet('preflop')
     clearPending()
@@ -418,7 +420,9 @@ export default function HandLogger({ navigate }) {
       mainPot: potSettled.main,
       sidePots: potSettled.sides,
       heroCards, villainCards: legacyVillainCards(savedVillainHands, villainPositions), villainHands: savedVillainHands, boardCards,
-      streetActions, keySpots: sortKeySpots(pruneKeySpots(keySpots, streetActions)), result, notes,
+      streetActions, keySpots: sortKeySpots(pruneKeySpots(keySpots, streetActions)), result,
+      ...(hasAmount(result) && cleanAmount(amount) ? { amount: cleanAmount(amount) } : {}),
+      notes,
       liveRead,
     })
     clearDraft(); setDraftBanner(false)
@@ -952,7 +956,7 @@ export default function HandLogger({ navigate }) {
               {['won', 'lost', 'chopped', 'folded'].map(r => {
                 const s = RESULT_STYLES[r]
                 return (
-                  <button key={r} onClick={() => setResult(r)}
+                  <button key={r} onClick={() => { setResult(r); if (!hasAmount(r)) setAmount('') }}
                     className={`py-3 rounded-xl font-semibold text-sm border transition-colors
                       ${result === r ? `${s.bg} text-white border-transparent` : 'bg-gray-800 border-gray-700 text-gray-400 active:bg-gray-700'}`}>
                     {s.label}
@@ -964,7 +968,7 @@ export default function HandLogger({ navigate }) {
               {['bluff-success', 'bluff-fail'].map(r => {
                 const s = RESULT_STYLES[r]
                 return (
-                  <button key={r} onClick={() => setResult(r)}
+                  <button key={r} onClick={() => { setResult(r); if (!hasAmount(r)) setAmount('') }}
                     className={`py-2.5 rounded-xl font-semibold text-sm border transition-colors
                       ${result === r ? `${s.bg} text-white border-transparent` : 'bg-gray-800 border-gray-700 text-gray-400 active:bg-gray-700'}`}>
                     {s.label}
@@ -974,6 +978,23 @@ export default function HandLogger({ navigate }) {
             </div>
           </div>
         </Field>
+
+        {hasAmount(result) && (
+          <Field label={amountKind(result) === 'win' ? 'How much did you win? (optional)' : 'How much did you lose? (optional)'}>
+            <div className="flex items-center gap-2">
+              <span className="text-gray-400 text-lg">$</span>
+              <input type="number" inputMode="decimal" min="0" value={amount} onChange={e => setAmount(e.target.value)} placeholder="amount"
+                className="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-xl px-3 py-3 text-white text-base" />
+              {suggestAmount(result, analysis, position) != null && cleanAmount(amount) !== suggestAmount(result, analysis, position) && (
+                <button type="button" onClick={() => setAmount(String(suggestAmount(result, analysis, position)))}
+                  className="px-3 py-3 rounded-xl border border-emerald-500/40 bg-emerald-600/15 text-emerald-300 text-sm font-semibold active:bg-emerald-600/30 whitespace-nowrap">
+                  Use ${suggestAmount(result, analysis, position)}
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-gray-500 mt-1.5">{result === 'folded' ? 'Everything you put in before folding, blinds included.' : 'Net of what you put in.'} The button works it out from the actions you logged.</p>
+          </Field>
+        )}
 
 
         <div className="border-t border-dashed border-gray-700/70" />

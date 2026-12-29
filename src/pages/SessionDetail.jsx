@@ -3,6 +3,7 @@ import { ChevronLeft, Download, Trash2 } from 'lucide-react'
 import { usePoker } from '../store/PokerContext.jsx'
 import { POSITION_COLORS, RESULT_STYLES, TELL_CATEGORY_COLOR, OUTCOME_STYLES } from '../constants/gameConstants.js'
 import { compoundLabel } from '../utils/pokerUtils.js'
+import { hasAmount } from '../utils/handAmount.js'
 import { CSV_HEADER, buildSessionRows, downloadCSV } from '../utils/csvExport.js'
 
 const STREET_LABELS = { preflop: 'Pre', flop: 'Flop', turn: 'Turn', river: 'River' }
@@ -212,7 +213,7 @@ function HandsTab({ hands, deleteHand, updateHand }) {
               <div className="flex items-center gap-2 flex-wrap">
                 <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${posColor}`}>{h.position}</span>
                 <span className={`text-xs font-semibold ${resStyle.text || 'text-gray-400'}`}>
-                  {resStyle.label}{(h.result === 'won' || h.result === 'lost') && h.amount ? ` $${h.amount}` : ''}
+                  {resStyle.label}{hasAmount(h.result) && h.amount ? ` $${h.amount}` : ''}
                 </span>
                 {h.numPlayers > 2 && <span className="text-gray-600 text-xs">{h.numPlayers}-way</span>}
                 {h.potSize > 0 && <span className="text-gray-600 text-xs">Pot: ${h.potSize}</span>}
@@ -332,7 +333,7 @@ function TellsTab({ handsWithRead, correctTells, resolvedTells, updateHand, dele
                 <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border capitalize ${catColor}`}>{r.category}</span>
                 <span className={`text-xs font-semibold px-1.5 py-0.5 rounded border ${posColor}`}>{h.position}</span>
                 <span className={`text-xs font-semibold ${resStyle.text || 'text-gray-400'}`}>
-                  {resStyle.label}{(h.result === 'won' || h.result === 'lost') && h.amount ? ` $${h.amount}` : ''}
+                  {resStyle.label}{hasAmount(h.result) && h.amount ? ` $${h.amount}` : ''}
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -403,7 +404,7 @@ function StatsTab({ hands, session, pnl }) {
     if (!positions[h.position]) positions[h.position] = { count: 0, pnl: 0, won: 0, lost: 0, folded: 0, chopped: 0 }
     positions[h.position].count++
     if (h.result === 'won'    && h.amount) positions[h.position].pnl += Number(h.amount)
-    if (h.result === 'lost'   && h.amount) positions[h.position].pnl -= Number(h.amount)
+    if ((h.result === 'lost' || h.result === 'folded') && h.amount) positions[h.position].pnl -= Number(h.amount)
     if (h.result === 'won')    positions[h.position].won++
     if (h.result === 'lost')   positions[h.position].lost++
     if (h.result === 'folded') positions[h.position].folded++

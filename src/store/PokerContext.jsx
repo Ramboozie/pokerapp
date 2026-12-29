@@ -153,7 +153,7 @@ export function PokerProvider({ children }) {
     const hands = state.hands.filter(h => h.sessionId === sid)
     return hands.reduce((sum, h) => {
       if (h.result === 'won' || h.result === 'bluff-success') return sum + (Number(h.amount) || 0)
-      if (h.result === 'lost' || h.result === 'bluff-fail')  return sum - (Number(h.amount) || 0)
+      if (h.result === 'lost' || h.result === 'bluff-fail' || h.result === 'folded') return sum - (Number(h.amount) || 0)
       return sum
     }, 0)
   }
